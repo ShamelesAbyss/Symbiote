@@ -133,7 +133,7 @@ Local Linux: 100 tests, including independent preset retention, actual energy de
 
 Gaia passed exact Windows/Linux push and PR CI at `e9dfb22`, 100 tests on each platform, default-world parity and real terminal scenario persistence. Merged as `b621df610581d2f89b5a1f82763a5020bad2f1cd`. No release.
 
-## VIII · Observatory (in progress)
+## VIII · Observatory (complete)
 
 Keep the original terminal habitat view and its controls available. Improve clarity through optional high-resolution mapping, constrained palettes and instrument overlays, stable live selection and recorded-only ancestry. Snapshot export must be machine-readable and non-destructive; observation controls must not perturb simulation. Run real viewport/effects smoke on Linux, small-terminal checks, and the normal Windows/Linux gates. Do not claim native Windows or Termux terminal testing without evidence.
 
@@ -144,3 +144,18 @@ The original terminal mode remains the default. Press `b` for an actual 2×4 Bra
 The inspector displays measured population and classified richness tails, health and energy, raw genome values, and physical cell lineage with missing founder evidence marked unknown. `symbiote archive inspect [NAME] --output PATH [--entity ID]` exports verified snapshot data without overwriting an existing file or modifying an archive. It does not invent historical display samples from one saved state. Observation options are session-local; fixtures verify that they do not change archived ecosystem bytes.
 
 The Linux test exercises a real terminal at tiny, compact, and normal sizes, with multiple viewport changes and terminal mode cleanup. Windows build and tests do not by themselves certify Windows Terminal or Android Termux device rendering. No release.
+
+
+Observatory passed exact Windows/Linux push and PR CI at `57f7c64` with 109 tests each, default-world parity, and real Linux terminal resize/Braille/inspection/export checks. Merged as `5fbac38c9da22d8c8f4a067d331ed9d8df57b0c6`. No release.
+
+## IX · Multiverse (in progress)
+
+Build a true headless, isolated laboratory. Primordia's headless entry point was reviewed for useful experimental conventions: fixed seed, explicit field size, fixed ticks, periodic measurements, and no writes to interactive saves. Symbiote keeps its own particle/Chronicle engine and measures its own ecology; it does not import Primordia's Lenia metrics, physics, or dependencies. Use shared seeds across variants, record all parameters, report legacy automatic remnant reseeding separately from sustained survival, and make every archived endpoint reopenable.
+
+### Multiverse closure candidate
+
+`experiment run` and `experiment sweep` start reproducible worlds with explicit seeds, step counts, optional sampling intervals, initial populations, configurable substrate grid sizes and existing climate/morphology switches. `--width` / `--height` control the habitat grid, not the normalized world coordinate range. Sweeps pair seeds across climate variants. Jobs share neither state nor saves; worker count and aggregate run budgets are bounded, reports retain input order, and measured CSV rows and archive bytes are independent of worker completion order on the same runner.
+
+Each new output folder contains `metrics.csv`, a versioned `report.json`, and native JSON Chronicle endpoints that can be imported and reopened with existing archive commands. No ordinary saves or prior experiment files are overwritten. Measured values include founder survival, population minima, classified species richness and Shannon diversity, committed life events and legacy remnant reseeds, and actual bonded shapes/ancestry when enabled. An engine reseed is distinct from a zero population observed at the end of a tick; short trials do not establish long-term survival rates. The trajectory report contains deterministic measurements, not throughput claims.
+
+Local Linux: 118 Rust tests include serial versus parallel byte equality, true climate divergence at a matched seed, rejected budgets, exact endpoint replay, and a real remnant fallback after a fixture with six recorded deaths. The actual release-mode CLI produced four paired-seed endpoints with matching CSV and snapshot bytes at one versus two workers, refused an existing output, and imported the requested Temperate endpoint without creating an ordinary save. The same CLI smoke now runs on Windows and Linux in CI. No release until Ascension.
