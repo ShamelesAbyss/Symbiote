@@ -43,3 +43,7 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Compile the optimized terminal executable
         run: cargo build --locked --release
+      - name: Exercise the Linux terminal and save protection
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash scripts/terminal-smoke.sh target/release/symbiote

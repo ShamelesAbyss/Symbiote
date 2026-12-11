@@ -37,6 +37,7 @@ pub struct StepReport {
     pub reaper_particles: usize,
     pub living_substrate: usize,
     pub total_substrate: usize,
+    pub recovered_particles: usize,
 }
 
 pub fn build_rule_matrix(seed: u64) -> RuleMatrix {
@@ -53,7 +54,7 @@ pub fn build_rule_matrix(seed: u64) -> RuleMatrix {
 }
 
 pub fn mutate_rules(rules: &mut RuleMatrix, seed: u64, intensity: f32) {
-    if !intensity.is_finite() || intensity <= 0.0 {
+    if !intensity.is_finite() || intensity <= 0.0 || intensity > f32::MAX / 2.0 {
         return;
     }
     let mut rng = StdRng::seed_from_u64(seed);
@@ -67,6 +68,33 @@ pub fn mutate_rules(rules: &mut RuleMatrix, seed: u64, intensity: f32) {
     }
 }
 
+fn recover_particle(particle: &mut Particle) -> bool {
+    let mut recovered = false;
+    for (value, fallback) in [
+        (&mut particle.x, 0.0),
+        (&mut particle.y, 0.0),
+        (&mut particle.vx, 0.0),
+        (&mut particle.vy, 0.0),
+        (&mut particle.energy, 0.0),
+        (&mut particle.health, 0.0),
+        (&mut particle.mass, 1.0),
+        (&mut particle.genome.perception, 0.2),
+        (&mut particle.genome.hunger, 0.017),
+        (&mut particle.genome.bonding, 1.0),
+        (&mut particle.genome.volatility, 0.8),
+        (&mut particle.genome.orbit, 0.0),
+        (&mut particle.genome.membrane, 0.0),
+        (&mut particle.genome.metabolism, 0.02),
+        (&mut particle.genome.fertility, 1.0),
+    ] {
+        if !value.is_finite() {
+            *value = fallback;
+            recovered = true;
+        }
+    }
+    recovered
+}
+
 pub fn step_particles(
     particles: &mut [Particle],
     rules: &RuleMatrix,
@@ -76,6 +104,10 @@ pub fn step_particles(
     pattern_field: &PatternField,
     archetypes: &[Option<Archetype>],
 ) -> StepReport {
+    let mut recovered_particles = 0;
+    for particle in &mut *particles {
+        recovered_particles += usize::from(recover_particle(particle));
+    }
     let snapshot = particles.to_vec();
 
     // Supplied in particle order, with cluster-local overrides resolved by the caller.
@@ -117,6 +149,7 @@ pub fn step_particles(
         reaper_particles,
         living_substrate,
         total_substrate,
+        recovered_particles,
     };
 
     let mut damage = vec![0.0f32; particles.len()];
@@ -266,6 +299,11 @@ pub fn step_particles(
 
             let d = d2.sqrt();
             let attraction = rules[particle.tribe.index()][other.tribe.index()];
+            let attraction = if attraction.is_finite() {
+                attraction
+            } else {
+                0.0
+            };
             let predator_pressure = predator_factor(particle.tribe, other.tribe, archetype);
             let pair_pressure = matrix_pair_pressure(
                 attraction,
@@ -654,6 +692,9 @@ pub fn step_particles(
         }
     }
 
+    for particle in &mut *particles {
+        report.recovered_particles += usize::from(recover_particle(particle));
+    }
     report
 }
 
@@ -1232,7 +1273,7 @@ fn matrix_attraction(rules: &RuleMatrix) -> f32 {
 
     for row in rules.iter().take(TRIBE_COUNT) {
         for value in row.iter().take(TRIBE_COUNT) {
-            if *value > 0.0 {
+            if value.is_finite() && *value > 0.0 {
                 total += *value;
             }
         }
@@ -1246,7 +1287,7 @@ fn matrix_repulsion(rules: &RuleMatrix) -> f32 {
 
     for row in rules.iter().take(TRIBE_COUNT) {
         for value in row.iter().take(TRIBE_COUNT) {
-            if *value < 0.0 {
+            if value.is_finite() && *value < 0.0 {
                 total += value.abs();
             }
         }
@@ -2519,5 +2560,114 @@ mod foundation_tests {
             assert_eq!(Tribe::from_index(index).index(), index);
         }
         assert_eq!(Tribe::from_index(TRIBE_COUNT), Tribe::from_index(0));
+    }
+    #[test]
+    fn particle_recovery_preserves_healthy_fields_and_is_idempotent() {
+        let mut particle = Particle {
+            x: 0.25,
+            y: f32::NAN,
+            vx: 0.05,
+            vy: f32::INFINITY,
+            tribe: Tribe::Moss,
+            age: 10,
+            health: 55.0,
+            energy: 12.0,
+            mass: 2.0,
+            cluster_id: Some(7),
+            species_id: Some(3),
+            rare_trait: RareTrait::None,
+            genome: Genome {
+                perception: 0.3,
+                hunger: 0.01,
+                bonding: f32::NEG_INFINITY,
+                volatility: 1.0,
+                orbit: 0.05,
+                membrane: 0.2,
+                metabolism: 0.01,
+                fertility: 1.0,
+            },
+        };
+        assert!(recover_particle(&mut particle));
+        assert_eq!(
+            (particle.y, particle.vy, particle.genome.bonding),
+            (0.0, 0.0, 1.0)
+        );
+        assert_eq!(
+            (particle.x, particle.vx, particle.health),
+            (0.25, 0.05, 55.0)
+        );
+        assert_eq!(particle.cluster_id, Some(7));
+        assert_eq!(particle.species_id, Some(3));
+        assert!(!recover_particle(&mut particle));
+    }
+
+    #[test]
+    fn invalid_rule_mutation_intensity_preserves_seeded_matrix() {
+        let original = build_rule_matrix(179);
+        for intensity in [0.0, -1.0, f32::NAN, f32::INFINITY, f32::MAX] {
+            let mut rules = original;
+            mutate_rules(&mut rules, 137, intensity);
+            assert_eq!(rules, original);
+        }
+        let mut changed = original;
+        mutate_rules(&mut changed, 137, 0.2);
+        assert_ne!(changed, original);
+    }
+
+    #[test]
+    fn a_corrupt_neighbor_and_rule_do_not_poison_a_step() {
+        use crate::field::FieldConfig;
+
+        let first = Particle {
+            x: -0.06,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            tribe: Tribe::Moss,
+            age: 0,
+            health: 60.0,
+            energy: 80.0,
+            mass: 1.0,
+            cluster_id: None,
+            species_id: None,
+            rare_trait: RareTrait::None,
+            genome: Genome {
+                perception: 0.2,
+                hunger: 0.01,
+                bonding: 1.0,
+                volatility: 1.0,
+                orbit: 0.05,
+                membrane: 0.2,
+                metabolism: 0.01,
+                fertility: 1.0,
+            },
+        };
+        let second = Particle {
+            x: f32::NAN,
+            tribe: Tribe::Deep,
+            ..first
+        };
+        let mut particles = [first, second];
+        let mut rules = build_rule_matrix(42);
+        rules[Tribe::Moss.index()][Tribe::Deep.index()] = f32::NAN;
+        let ecology = Ecology::new(42);
+        let mut substrate = CellularAutomata::new(42, 96, 48);
+        let field = PatternField::new(96, 48, FieldConfig::default());
+        for step in 0..48 {
+            let report = step_particles(
+                &mut particles,
+                &rules,
+                Environment::Calm,
+                &ecology,
+                &mut substrate,
+                &field,
+                &[None, None],
+            );
+            assert_eq!(report.recovered_particles, usize::from(step == 0));
+            for particle in &particles {
+                let mut probe = *particle;
+                assert!(!recover_particle(&mut probe));
+            }
+        }
     }
 }

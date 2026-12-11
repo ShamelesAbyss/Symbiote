@@ -1,9 +1,40 @@
 use crate::density::{DensityConfig, DensityPressure, DensitySnapshot};
 use anyhow::Result;
-use serde::{Deserialize, Serialize};
-use std::{fs, path::Path};
+use serde::{de, Deserialize, Deserializer, Serialize};
+use std::{collections::VecDeque, fmt, fs, path::Path};
 
 const MEMORY_PATH: &str = "memory/session_memory.json";
+const NOTE_LIMIT: usize = 32;
+
+fn latest_notes<'de, D>(deserializer: D) -> std::result::Result<Vec<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    struct LatestNotes;
+    impl<'de> de::Visitor<'de> for LatestNotes {
+        type Value = Vec<String>;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("a list of session notes")
+        }
+
+        fn visit_seq<A>(self, mut seq: A) -> std::result::Result<Self::Value, A::Error>
+        where
+            A: de::SeqAccess<'de>,
+        {
+            let mut notes = VecDeque::with_capacity(NOTE_LIMIT);
+            while let Some(note) = seq.next_element()? {
+                if notes.len() == NOTE_LIMIT {
+                    notes.pop_front();
+                }
+                notes.push_back(note);
+            }
+            Ok(notes.into())
+        }
+    }
+
+    deserializer.deserialize_seq(LatestNotes)
+}
 
 #[derive(Serialize, Deserialize, Clone)]
 pub struct MemoryBank {
@@ -116,6 +147,7 @@ pub struct MemoryBank {
     pub evolved_ratio: f32,
     pub mature_evolved_ratio: f32,
 
+    #[serde(deserialize_with = "latest_notes")]
     pub notes: Vec<String>,
 }
 
@@ -223,9 +255,8 @@ impl MemoryBank {
     pub fn note(&mut self, text: String) {
         self.notes.push(text);
 
-        if self.notes.len() > 32 {
-            self.notes.remove(0);
-        }
+        self.notes
+            .drain(..self.notes.len().saturating_sub(NOTE_LIMIT));
     }
 
     #[allow(dead_code)]
@@ -531,4 +562,23 @@ fn rolling_average(current: f32, next: f32, samples: u64) -> f32 {
 
 fn percent(value: f32) -> u16 {
     (value.clamp(0.0, 1.0) * 100.0).round() as u16
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_and_live_notes_share_a_bounded_history() {
+        let mut source = MemoryBank::new(17);
+        source.notes = (0..128).map(|i| format!("note-{i}")).collect();
+        let encoded = serde_json::to_string(&source).unwrap();
+        let mut restored: MemoryBank = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.notes.len(), NOTE_LIMIT);
+        assert_eq!(restored.notes[0], "note-96");
+        restored.note("latest".to_string());
+        assert_eq!(restored.notes.len(), NOTE_LIMIT);
+        assert_eq!(restored.notes[0], "note-97");
+        assert_eq!(restored.notes.last().unwrap(), "latest");
+    }
 }
