@@ -428,16 +428,8 @@ impl AxiomLattice {
         LifeFingerprint {
             hash: h,
             alive,
-            centroid_x: if alive == 0 {
-                0
-            } else {
-                (sum_x / alive) as i32
-            },
-            centroid_y: if alive == 0 {
-                0
-            } else {
-                (sum_y / alive) as i32
-            },
+            centroid_x: sum_x.checked_div(alive).unwrap_or(0) as i32,
+            centroid_y: sum_y.checked_div(alive).unwrap_or(0) as i32,
         }
     }
 

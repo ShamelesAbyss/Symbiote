@@ -5,8 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PatternKind {
+    #[default]
     Dormant,
     StillLife,
     Oscillator,
@@ -51,8 +52,9 @@ impl PatternKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum PatternMotion {
+    #[default]
     Static,
     Pulse,
     Drift,
@@ -496,7 +498,7 @@ pub fn pattern_glyph(signature: PatternSignature, tick: u64) -> char {
         PatternKind::Dormant => '.',
         PatternKind::StillLife => '■',
         PatternKind::Oscillator => {
-            if tick % 2 == 0 {
+            if tick.is_multiple_of(2) {
                 '◆'
             } else {
                 '◇'
@@ -504,7 +506,7 @@ pub fn pattern_glyph(signature: PatternSignature, tick: u64) -> char {
         }
         PatternKind::Glider => '➤',
         PatternKind::Halo => {
-            if tick % 3 == 0 {
+            if tick.is_multiple_of(3) {
                 '◉'
             } else {
                 '○'
@@ -544,9 +546,9 @@ pub fn bootstrap_pattern_layer(tick: u64) -> PatternSignature {
     let center = PatternCell {
         alive: true,
         clustered: true,
-        rare: tick % 11 == 0,
-        predator: tick % 17 == 0,
-        harvester: tick % 7 == 0,
+        rare: tick.is_multiple_of(11),
+        predator: tick.is_multiple_of(17),
+        harvester: tick.is_multiple_of(7),
         root: false,
         energy: 72.0,
         mass: 4.2,
@@ -565,7 +567,7 @@ pub fn bootstrap_pattern_layer(tick: u64) -> PatternSignature {
         },
         (1, 2) => PatternCell {
             rare: true,
-            predator: tick % 2 == 0,
+            predator: tick.is_multiple_of(2),
             ..occupied
         },
         _ => empty,
@@ -631,15 +633,3 @@ pub fn bootstrap_pattern_layer(tick: u64) -> PatternSignature {
 // PATTERN_LAYER_BOOTSTRAP_PROBE
 
 // PATTERN_BOOTSTRAP_WARNING_CLEAN
-
-impl Default for PatternKind {
-    fn default() -> Self {
-        Self::Dormant
-    }
-}
-
-impl Default for PatternMotion {
-    fn default() -> Self {
-        Self::Static
-    }
-}

@@ -161,6 +161,13 @@ impl ParticleGrid {
     }
 }
 
+/// Ordered per-particle metadata and the chosen neighbor-search oracle.
+pub(crate) struct ParticleKernel<'a> {
+    pub archetypes: &'a [Option<Archetype>],
+    pub roles: &'a [Option<MorphologyRole>],
+    pub use_grid: bool,
+}
+
 pub fn step_particles(
     particles: &mut [Particle],
     rules: &RuleMatrix,
@@ -177,9 +184,11 @@ pub fn step_particles(
         ecology,
         substrate,
         pattern_field,
-        archetypes,
-        &[],
-        true,
+        ParticleKernel {
+            archetypes,
+            roles: &[],
+            use_grid: true,
+        },
     )
 }
 
@@ -200,9 +209,11 @@ pub fn step_particles_reference(
         ecology,
         substrate,
         pattern_field,
-        archetypes,
-        &[],
-        false,
+        ParticleKernel {
+            archetypes,
+            roles: &[],
+            use_grid: false,
+        },
     )
 }
 
@@ -214,11 +225,9 @@ pub(crate) fn step_particles_with_morphology(
     ecology: &Ecology,
     substrate: &mut CellularAutomata,
     pattern_field: &PatternField,
-    archetypes: &[Option<Archetype>],
-    roles: &[Option<MorphologyRole>],
-    use_grid: bool,
+    kernel: ParticleKernel<'_>,
 ) -> StepReport {
-    debug_assert_eq!(roles.len(), particles.len());
+    debug_assert_eq!(kernel.roles.len(), particles.len());
     step_particles_impl(
         particles,
         rules,
@@ -226,9 +235,7 @@ pub(crate) fn step_particles_with_morphology(
         ecology,
         substrate,
         pattern_field,
-        archetypes,
-        roles,
-        use_grid,
+        kernel,
     )
 }
 
@@ -239,10 +246,13 @@ fn step_particles_impl(
     ecology: &Ecology,
     substrate: &mut CellularAutomata,
     pattern_field: &PatternField,
-    archetypes: &[Option<Archetype>],
-    roles: &[Option<MorphologyRole>],
-    use_grid: bool,
+    kernel: ParticleKernel<'_>,
 ) -> StepReport {
+    let ParticleKernel {
+        archetypes,
+        roles,
+        use_grid,
+    } = kernel;
     let mut recovered_particles = 0;
     for particle in &mut *particles {
         recovered_particles += usize::from(recover_particle(particle));
@@ -328,8 +338,7 @@ fn step_particles_impl(
             archetype,
             low_substrate,
             reaper_pressure_needed,
-            &mut fx,
-            &mut fy,
+            (&mut fx, &mut fy),
         );
 
         apply_root_field(
@@ -756,9 +765,7 @@ fn step_particles_impl(
             particle,
             substrate,
             archetype,
-            local_density,
-            friendly_density,
-            hostile_density,
+            [local_density, friendly_density, hostile_density],
             low_substrate,
             harvester_overgrowth,
             reaper_pressure_needed,
@@ -864,9 +871,7 @@ fn apply_archetype_persistence(
     particle: &mut Particle,
     substrate: &mut CellularAutomata,
     archetype: Option<Archetype>,
-    local_density: usize,
-    friendly_density: usize,
-    hostile_density: usize,
+    [local_density, friendly_density, hostile_density]: [usize; 3],
     low_substrate: bool,
     harvester_overgrowth: bool,
     reaper_pressure_needed: bool,
@@ -1513,8 +1518,7 @@ fn apply_signal_field(
     archetype: Option<Archetype>,
     low_substrate: bool,
     reaper_pressure_needed: bool,
-    fx: &mut f32,
-    fy: &mut f32,
+    (fx, fy): (&mut f32, &mut f32),
 ) {
     let signal = substrate.signal_at(particle.x, particle.y);
 

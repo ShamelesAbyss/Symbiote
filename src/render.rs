@@ -143,15 +143,8 @@ fn render_observer_details(f: &mut Frame<'_>, area: Rect, app: &App) {
         ))];
         let samples = app.observatory_history().samples();
         if let Some(latest) = samples.back() {
-            let population =
-                sparkline(samples.iter().rev().take(16).map(|s| s.population as usize));
-            let richness = sparkline(
-                samples
-                    .iter()
-                    .rev()
-                    .take(16)
-                    .map(|s| s.species_richness as usize),
-            );
+            let population = sparkline(samples.iter().rev().take(16).map(|s| s.population));
+            let richness = sparkline(samples.iter().rev().take(16).map(|s| s.species_richness));
             lines.push(Line::from(format!(
                 "pop {population} | species {} {richness}",
                 latest.species_richness
@@ -525,10 +518,10 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
     draw_pattern_field(&mut cells, app, width, height);
     draw_axiom_lattice(&mut cells, app, width, height);
     // force root layer to overwrite everything (no flicker)
-    for y in 0..height {
-        for x in 0..width {
+    for (y, row) in cells[..height].iter_mut().enumerate() {
+        for (x, cell) in row[..width].iter_mut().enumerate() {
             if camera_sample_substrate(app, x, y, width, height) == CellKind::Root {
-                cells[y][x].substrate = Some((
+                cell.substrate = Some((
                     match (x + y) % 4 {
                         0 => "│",
                         1 => "─",
@@ -553,10 +546,11 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
 
         if px >= 0 && py >= 0 {
             let (px, py) = (px as usize, py as usize);
-            if py < height && px < width {
-                if camera_sample_substrate(app, px, py, width, height) == CellKind::Root {
-                    continue; // do not draw particle over root
-                }
+            if py < height
+                && px < width
+                && camera_sample_substrate(app, px, py, width, height) == CellKind::Root
+            {
+                continue; // do not draw particle over root
             }
         }
 
@@ -661,22 +655,18 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
                     ("·", Color::LightMagenta)
                 };
                 spans.push(Span::styled(glyph, Style::default().fg(color)));
-            } else if cell.count == 0 && cell.zone.is_some() {
-                let (glyph, color) = cell.zone.unwrap();
+            } else if let Some((glyph, color)) = cell.zone.filter(|_| cell.count == 0) {
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
-            } else if cell.count == 0 && cell.substrate.is_some() {
-                let (glyph, color) = cell.substrate.unwrap();
+            } else if let Some((glyph, color)) = cell.substrate.filter(|_| cell.count == 0) {
                 let color = if contrast && color == Color::Blue {
                     Color::LightCyan
                 } else {
                     color
                 };
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
-            } else if cell.count == 0 && cell.signal.is_some() {
-                let (glyph, color) = cell.signal.unwrap();
+            } else if let Some((glyph, color)) = cell.signal.filter(|_| cell.count == 0) {
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
-            } else if cell.count == 0 && cell.axiom.is_some() {
-                let (glyph, color) = cell.axiom.unwrap();
+            } else if let Some((glyph, color)) = cell.axiom.filter(|_| cell.count == 0) {
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
             } else if cell.count == 0 {
                 let marker = if gaia_visible && gaia_marker_site(x, y) {
@@ -1063,10 +1053,8 @@ fn draw_axiom_lattice(cells: &mut [Vec<Cell>], app: &App, width: usize, height: 
         return;
     }
 
-    for y in 0..height {
-        for x in 0..width {
-            let screen_cell = &mut cells[y][x];
-
+    for (y, row) in cells[..height].iter_mut().enumerate() {
+        for (x, screen_cell) in row[..width].iter_mut().enumerate() {
             if screen_cell.count > 0
                 || screen_cell.trail
                 || screen_cell.membrane
@@ -1106,10 +1094,10 @@ fn should_render_axiom_cell(generation: u64, x: usize, y: usize, state: AxiomPat
 
     match state {
         AxiomPatternState::Expanding => {
-            visual_hash(stable_epoch, x, y) % spacing == 0
-                && visual_hash(stable_epoch + 17, x / 2, y / 2) % 11 == 0
+            visual_hash(stable_epoch, x, y).is_multiple_of(spacing)
+                && visual_hash(stable_epoch + 17, x / 2, y / 2).is_multiple_of(11)
         }
-        _ => visual_hash(stable_epoch, x, y) % spacing == 0,
+        _ => visual_hash(stable_epoch, x, y).is_multiple_of(spacing),
     }
 }
 
@@ -1127,8 +1115,8 @@ fn axiom_visual(generation: u64, x: usize, y: usize, state: AxiomPatternState) -
             }
         }
         AxiomPatternState::Translating => match slow_phase {
-            0 | 1 | 2 => ('⊚', Color::Magenta),
-            3 | 4 | 5 => ('◌', Color::Cyan),
+            0..=2 => ('⊚', Color::Magenta),
+            3..=5 => ('◌', Color::Cyan),
             _ => ('°', Color::Blue),
         },
         AxiomPatternState::Expanding => {
@@ -1205,10 +1193,8 @@ fn draw_pattern_field(cells: &mut [Vec<Cell>], app: &App, width: usize, height: 
     let mood = VisualMood::from_app(app);
     let field_cells = app.pattern_field.cells();
 
-    for y in 0..height {
-        for x in 0..width {
-            let screen_cell = &mut cells[y][x];
-
+    for (y, row) in cells[..height].iter_mut().enumerate() {
+        for (x, screen_cell) in row[..width].iter_mut().enumerate() {
             if screen_cell.count > 0
                 || screen_cell.trail
                 || screen_cell.membrane
@@ -1303,7 +1289,7 @@ fn should_render_field_haze(
         PatternKind::Dormant => 10,
     };
 
-    visual_hash(age / 12 + kind_offset, x, y) % spacing == 0
+    visual_hash(age / 12 + kind_offset, x, y).is_multiple_of(spacing)
 }
 
 fn field_haze_visual(
@@ -1347,8 +1333,8 @@ fn draw_substrate(cells: &mut [Vec<Cell>], app: &App, width: usize, height: usiz
 
     let mood = VisualMood::from_app(app);
 
-    for y in 0..height {
-        for x in 0..width {
+    for (y, row) in cells[..height].iter_mut().enumerate() {
+        for (x, cell) in row[..width].iter_mut().enumerate() {
             let kind = camera_sample_substrate(app, x, y, width, height);
 
             if kind == CellKind::Empty {
@@ -1360,7 +1346,7 @@ fn draw_substrate(cells: &mut [Vec<Cell>], app: &App, width: usize, height: usiz
                 continue;
             };
 
-            cells[y][x].substrate = Some((glyph, color));
+            cell.substrate = Some((glyph, color));
         }
     }
 }
@@ -1381,7 +1367,7 @@ fn substrate_visual(
         CellKind::Life => {
             // Life cells are real substrate, but rendering every one floods the viewport.
             // Use stable spatial thinning so structures remain readable without flicker.
-            let visible = visual_hash(0, x, y) % 5 == 0;
+            let visible = visual_hash(0, x, y).is_multiple_of(5);
 
             if visible {
                 Some(("∙".chars().next().unwrap(), Color::DarkGray))
@@ -1404,7 +1390,7 @@ fn substrate_visual(
         CellKind::Dead => {
             let spacing = (7.0 + quiet * 8.0 - mood.mutation * 3.0).round().max(4.0) as u64;
 
-            if visual_hash(app.age / 4, x, y) as u64 % spacing == 0 {
+            if (visual_hash(app.age / 4, x, y) as u64).is_multiple_of(spacing) {
                 Some((
                     '×',
                     if mood.mutation > 0.46 {
@@ -1418,7 +1404,7 @@ fn substrate_visual(
             }
         }
         CellKind::Mutagen => {
-            let glyph = if visual_hash(app.age, x, y) % 2 == 0 {
+            let glyph = if visual_hash(app.age, x, y).is_multiple_of(2) {
                 '*'
             } else {
                 '✶'
@@ -1484,35 +1470,35 @@ fn root_screen_visual(app: &App, x: usize, y: usize, width: usize, height: usize
 
     let glyph = match (up, down, left, right) {
         (true, true, true, true) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '┼'
             } else {
                 '╋'
             }
         }
         (true, true, true, false) => {
-            if phase % 3 == 0 {
+            if phase.is_multiple_of(3) {
                 '┤'
             } else {
                 '┫'
             }
         }
         (true, true, false, true) => {
-            if phase % 3 == 0 {
+            if phase.is_multiple_of(3) {
                 '├'
             } else {
                 '┣'
             }
         }
         (true, false, true, true) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '┴'
             } else {
                 '┻'
             }
         }
         (false, true, true, true) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '┬'
             } else {
                 '┳'
@@ -1529,50 +1515,44 @@ fn root_screen_visual(app: &App, x: usize, y: usize, width: usize, height: usize
             _ => '╾',
         },
         (false, true, false, true) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '┌'
             } else {
                 '╭'
             }
         }
         (false, true, true, false) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '┐'
             } else {
                 '╮'
             }
         }
         (true, false, false, true) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '└'
             } else {
                 '╰'
             }
         }
         (true, false, true, false) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '┘'
             } else {
                 '╯'
             }
         }
-        (true, false, false, false) => {
-            if height_ratio < 0.38 {
-                '╵'
-            } else {
-                '╵'
-            }
-        }
+        (true, false, false, false) => '╵',
         (false, true, false, false) => '╷',
         (false, false, true, false) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '╴'
             } else {
                 '╌'
             }
         }
         (false, false, false, true) => {
-            if phase % 2 == 0 {
+            if phase.is_multiple_of(2) {
                 '╶'
             } else {
                 '╍'
@@ -1580,12 +1560,8 @@ fn root_screen_visual(app: &App, x: usize, y: usize, width: usize, height: usize
         }
         _ => {
             if height_ratio < 0.38 {
-                if phase % 2 == 0 {
-                    '╵'
-                } else {
-                    '╵'
-                }
-            } else if phase % 2 == 0 {
+                '╵'
+            } else if phase.is_multiple_of(2) {
                 '│'
             } else {
                 '╎'
@@ -1600,9 +1576,9 @@ fn root_screen_visual(app: &App, x: usize, y: usize, width: usize, height: usize
 fn draw_signal_trails(cells: &mut [Vec<Cell>], app: &App, width: usize, height: usize) {
     let mood = VisualMood::from_app(app);
 
-    for y in 0..height {
-        for x in 0..width {
-            if cells[y][x].substrate.is_some() {
+    for (y, row) in cells[..height].iter().enumerate() {
+        for (x, cell) in row[..width].iter().enumerate() {
+            if cell.substrate.is_some() {
                 continue;
             }
 
@@ -1625,7 +1601,7 @@ fn draw_signal_trails(cells: &mut [Vec<Cell>], app: &App, width: usize, height: 
                         && value > 0.54
                         && mood.mutation > 0.38;
 
-                if !urgent && visual_hash(app.age / 11, x, y) % 23 != 0 {
+                if !urgent && !visual_hash(app.age / 11, x, y).is_multiple_of(23) {
                     continue;
                 }
 
@@ -1649,7 +1625,8 @@ fn draw_ecology_zones(cells: &mut [Vec<Cell>], app: &App, width: usize, height: 
         let x = zone_x as i32;
         let y = zone_y as i32;
 
-        let rare_flash = visual_hash(app.age / 10, x.max(0) as usize, y.max(0) as usize) % 19 == 0;
+        let rare_flash =
+            visual_hash(app.age / 10, x.max(0) as usize, y.max(0) as usize).is_multiple_of(19);
         if !rare_flash {
             continue;
         }
@@ -1685,7 +1662,9 @@ fn draw_cluster_membranes(cells: &mut [Vec<Cell>], app: &App, width: usize, heig
         let cx = cluster_x as i32;
         let cy = cluster_y as i32;
         let pulse = ((app.age as f32 / 18.0 + cluster.id as f32).sin() * 0.9) as i32;
-        let radius = ((cluster.radius * width as f32 * 1.15).max(2.0)).min(12.0) as i32 + pulse;
+        // Keep the existing minimum-radius fallback for non-finite input.
+        let minimum_visible = (cluster.radius * width as f32 * 1.15).max(2.0);
+        let radius = minimum_visible.min(12.0) as i32 + pulse;
 
         for deg in (0..360).step_by(24) {
             let rad = deg as f32 * std::f32::consts::PI / 180.0;
@@ -1835,13 +1814,10 @@ fn ecosystem_phase_label(
     app: &App,
     active_species: usize,
     harvesters: usize,
-    reapers: usize,
     substrate_ratio: f32,
     corridor_pressure: f32,
 ) -> &'static str {
-    if reapers > 0 && harvesters > 0 {
-        "natural ecology"
-    } else if harvesters > 0 {
+    if harvesters > 0 {
         "natural ecology"
     } else if substrate_ratio > 0.34 {
         "substrate bloom"
@@ -1896,7 +1872,6 @@ fn render_rules(f: &mut Frame<'_>, area: Rect, app: &App) {
         app,
         active_species,
         harvesters,
-        reapers,
         substrate_ratio,
         corridor_pressure,
     );
@@ -1939,9 +1914,7 @@ fn render_rules(f: &mut Frame<'_>, area: Rect, app: &App) {
                 .add_modifier(Modifier::BOLD),
         )];
 
-        for b in 0..6 {
-            let value = app.rules[a][b];
-
+        for &value in &app.rules[a][..6] {
             let symbol = if value > 0.72 {
                 "▓▓"
             } else if value > 0.42 {
@@ -2843,7 +2816,7 @@ fn morphology_render_glyph(role: MorphologyRole, age: u64, phase: usize) -> Opti
             }
         }
         MorphologyRole::Oscillator => {
-            if (age / 4 + phase as u64) % 2 == 0 {
+            if (age / 4 + phase as u64).is_multiple_of(2) {
                 Some('◐')
             } else {
                 Some('◑')

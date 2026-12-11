@@ -136,8 +136,7 @@ pub fn growth_pressure(
     diagonal_parent: bool,
     lateral_wall_parent: bool,
     parent_age: u32,
-    root_count: usize,
-    root_cap: usize,
+    (root_count, root_cap): (usize, usize),
 ) -> usize {
     let early_pressure: usize = if cycle < 4_200 && height_ratio > 0.42 {
         34
