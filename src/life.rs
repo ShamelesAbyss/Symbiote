@@ -118,6 +118,31 @@ impl AxiomLattice {
         lattice
     }
 
+    pub fn validate_snapshot(&self) -> Result<(), &'static str> {
+        if !(24..=4096).contains(&self.width)
+            || !(12..=4096).contains(&self.height)
+            || self.cells.len() > 1_048_576
+            || self.width.checked_mul(self.height) != Some(self.cells.len())
+            || self.scratch.len() != self.cells.len()
+        {
+            return Err("invalid axiom lattice dimensions or buffer length");
+        }
+        let limit = self.cells.len();
+        if self.history.len() > HISTORY_LIMIT
+            || [self.stats.alive, self.stats.births, self.stats.deaths, self.stats.peak_alive]
+                .into_iter()
+                .any(|count| count > limit)
+            || self.history.iter().any(|record| {
+                record.alive > limit
+                    || !(0..self.width as i32).contains(&record.centroid_x)
+                    || !(0..self.height as i32).contains(&record.centroid_y)
+            })
+        {
+            return Err("invalid axiom lattice statistics or history");
+        }
+        Ok(())
+    }
+
     pub fn reset(&mut self, seed: u64) {
         self.seed = seed;
         self.cells.fill(LifeCell::Dead);
@@ -478,4 +503,41 @@ fn hash(seed: u64, x: usize, y: usize) -> usize {
     value = (value ^ (value >> 13)).wrapping_mul(1_274_126_177);
 
     value ^ (value >> 16)
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn an_advanced_axiom_lattice_preserves_both_buffers_and_history() {
+        let mut original = AxiomLattice::new(42, 96, 48);
+        for _ in 0..15 {
+            original.tick_b3s23();
+        }
+        assert_eq!(original.stats().generation, 15);
+        assert!(!original.history.is_empty());
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let mut restored: AxiomLattice = serde_json::from_slice(&bytes).unwrap();
+        restored.validate_snapshot().unwrap();
+        assert_eq!(serde_json::to_vec(&restored).unwrap(), bytes);
+        for _ in 0..10 {
+            original.tick_b3s23();
+            restored.tick_b3s23();
+        }
+        assert_eq!(
+            serde_json::to_vec(&original).unwrap(),
+            serde_json::to_vec(&restored).unwrap()
+        );
+    }
+
+    #[test]
+    fn axiom_snapshot_rejects_invalid_history_and_scratch() {
+        let mut lattice = AxiomLattice::new(42, 96, 48);
+        lattice.history[0].centroid_x = i32::MIN;
+        assert!(lattice.validate_snapshot().is_err());
+        lattice.history[0].centroid_x = 0;
+        lattice.scratch.pop();
+        assert!(lattice.validate_snapshot().is_err());
+    }
 }

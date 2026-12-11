@@ -3,7 +3,9 @@
 //! This file is intentionally self-contained for the first phase.
 //! It does not alter simulation behavior until other systems explicitly wire into it.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PatternKind {
     Dormant,
     StillLife,
@@ -49,7 +51,7 @@ impl PatternKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PatternMotion {
     Static,
     Pulse,

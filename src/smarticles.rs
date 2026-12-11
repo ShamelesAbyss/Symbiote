@@ -6,6 +6,8 @@
 //! This module contains the interaction parameters and samples; grid updates,
 //! persistence, and rendering live elsewhere.
 
+use serde::{Deserialize, Serialize};
+
 pub const SMARTICLE_ROLE_COUNT: usize = 7;
 
 const POWER_MIN: f32 = -1.0;
@@ -40,7 +42,7 @@ impl SmarticleRole {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct SmarticleRule {
     pub power: f32,
     pub radius: f32,
@@ -67,7 +69,7 @@ pub struct SmarticleSample {
     pub drift_y: f32,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct SmarticleField {
     seed: u64,
     rules: [[SmarticleRule; SMARTICLE_ROLE_COUNT]; SMARTICLE_ROLE_COUNT],
@@ -86,6 +88,16 @@ impl SmarticleField {
         stabilize_roots(&mut rules);
 
         Self { seed, rules }
+    }
+
+    pub fn validate_snapshot(&self) -> Result<(), &'static str> {
+        if self.rules.iter().flatten().any(|rule| {
+            !(POWER_MIN..=POWER_MAX).contains(&rule.power)
+                || !(RADIUS_MIN..=RADIUS_MAX).contains(&rule.radius)
+        }) {
+            return Err("invalid smarticle interaction rule");
+        }
+        Ok(())
     }
 
     pub fn seed(&self) -> u64 {
@@ -145,4 +157,30 @@ fn unit_hash(seed: u64, a: usize, b: usize, salt: usize) -> f32 {
     value ^= value >> 16;
 
     (value % 10_000) as f32 / 10_000.0
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn smarticle_snapshot_preserves_rules_instead_of_reseeding() {
+        let mut field = SmarticleField::from_seed(42);
+        field.rules[0][1].power = 0.125;
+        field.rules[0][1].radius = 2.5;
+        let bytes = serde_json::to_vec(&field).unwrap();
+        let restored: SmarticleField = serde_json::from_slice(&bytes).unwrap();
+        restored.validate_snapshot().unwrap();
+        assert_eq!(restored.seed(), 42);
+        assert_eq!(restored.rules[0][1].power, 0.125);
+        assert_eq!(restored.rules[0][1].radius, 2.5);
+        assert_eq!(serde_json::to_vec(&restored).unwrap(), bytes);
+    }
+
+    #[test]
+    fn smarticle_snapshot_rejects_nonfinite_rule() {
+        let mut field = SmarticleField::from_seed(42);
+        field.rules[0][1].radius = f32::INFINITY;
+        assert!(field.validate_snapshot().is_err());
+    }
 }
