@@ -22,6 +22,7 @@ mod smarticles;
 mod species;
 mod terminal_session;
 mod tree;
+mod velocity_profile;
 
 use anyhow::Result;
 use app::App;

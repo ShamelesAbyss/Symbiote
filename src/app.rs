@@ -373,7 +373,34 @@ impl App {
         app
     }
 
+    pub(crate) fn benchmark_world(seed: u64, count: usize) -> Self {
+        let mut app = Self::seeded_session(seed);
+        if count != PARTICLE_COUNT {
+            app.reseed_particle_count(count);
+        }
+        app
+    }
+
+    pub(crate) fn benchmark_fingerprint(&self) -> anyhow::Result<u64> {
+        // FNV-1a regression fingerprint of the complete saved state; not a security checksum.
+        Ok(crate::chronicle_schema::encode(&self.snapshot())?
+            .iter()
+            .fold(0xcbf29ce484222325u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
+            }))
+    }
+
     pub fn step(&mut self) {
+        self.step_inner(None);
+    }
+
+    pub(crate) fn measured_step(&mut self) -> std::time::Duration {
+        let mut particle_phase = std::time::Duration::ZERO;
+        self.step_inner(Some(&mut particle_phase));
+        particle_phase
+    }
+
+    fn step_inner(&mut self, particle_phase: Option<&mut std::time::Duration>) {
         self.pattern_field.step();
 
         if self.age % 16 == 0 {
@@ -414,6 +441,7 @@ impl App {
             .map(|p| lookup.for_particle(p))
             .collect();
 
+        let particle_started = particle_phase.as_ref().map(|_| std::time::Instant::now());
         let report = step_particles(
             &mut self.particles,
             &self.rules,
@@ -423,6 +451,9 @@ impl App {
             &self.pattern_field,
             &archetype_lookup,
         );
+        if let (Some(elapsed), Some(started)) = (particle_phase, particle_started) {
+            *elapsed = started.elapsed();
+        }
 
         if self.age < DISPERSAL_WARMUP_TICKS {
             self.apply_early_dispersal();
@@ -1196,6 +1227,10 @@ impl App {
     }
 
     fn reseed_particles(&mut self) {
+        self.reseed_particle_count(PARTICLE_COUNT);
+    }
+
+    fn reseed_particle_count(&mut self, count: usize) {
         // A reseed starts a distinct simulation history, not a mass ecological death.
         self.lineage = LineageLedger::default();
         self.colony_history = ColonyHistory::default();
@@ -1210,7 +1245,7 @@ impl App {
         self.pattern_field = PatternField::new(96, 48, FieldConfig::default());
         self.axiom_lattice = AxiomLattice::new(self.seed ^ self.age ^ 0xA011_0C1C, 96, 48);
 
-        for i in 0..PARTICLE_COUNT {
+        for i in 0..count {
             let tribe = Tribe::from_index(i % TRIBE_COUNT);
 
             let entity_id = self.record_birth(0, None, None);
