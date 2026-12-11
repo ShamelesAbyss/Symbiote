@@ -422,6 +422,9 @@ impl Morphology {
                 }
                 let x = p.x + dx * (BUD_LENGTH / length);
                 let y = p.y + dy * (BUD_LENGTH / length);
+                if !(-4.0..=4.0).contains(&x) || !(-4.0..=4.0).contains(&y) {
+                    continue;
+                }
                 let (cx, cy) = cell(x, y);
                 let crowded = (cx-1..=cx+1).any(|a| (cy-1..=cy+1).any(|b| {
                     bins.get(&(a,b)).into_iter().flatten()
@@ -441,9 +444,11 @@ impl Morphology {
     /// No mutation on failed preconditions; call before committing the birth.
     pub fn link_bud(&mut self, parent: EntityId, child: EntityId, seed: u64) -> bool {
         let Ok(i) = self.nodes.binary_search_by_key(&parent, |n| n.id) else { return false };
-        let count = self.bonds.iter().filter(|b| b.a == parent || b.b == parent).count();
-        if self.nodes[i].program.role != MorphologyRole::Tip || count != 1
-            || count >= usize::from(self.nodes[i].program.branch_budget)
+        let mut links = self.bonds.iter().filter(|b| b.a == parent || b.b == parent);
+        if self.nodes[i].program.role != MorphologyRole::Tip
+            || !links.next().is_some_and(|b| b.integrity >= 0.65)
+            || links.next().is_some()
+            || self.nodes[i].program.branch_budget < 2
             || self.bonds.len() == MAX_BONDS || !self.inherit(child, parent, seed)
         {
             return false;
@@ -1159,6 +1164,13 @@ mod tests {
         let candidates = graph.bud_candidates(&p).unwrap();
         let bud = candidates[0];
         assert_eq!(candidates.len(), 1);
+        let mut obstructed = p.clone();
+        obstructed[4].x = bud.x;
+        obstructed[4].y = bud.y;
+        assert!(graph.bud_candidates(&obstructed).unwrap().is_empty());
+        let mut starved = p.clone();
+        starved[0].energy = 74.0;
+        assert!(graph.bud_candidates(&starved).unwrap().is_empty());
         assert_eq!(bud.parent, p[0].id);
         assert!(bud.x < p[0].x && bud.energy_cost > bud.offspring_energy);
         let mut ledger = LineageLedger::default();
