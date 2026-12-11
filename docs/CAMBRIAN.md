@@ -101,7 +101,7 @@ Local Linux: 78 tests, including six relationship fixtures and three field fixtu
 
 Exact Windows and Linux push/PR CI passed at `2d0ef73` with 78 tests, same-host default state parity, optimized builds, and real-opt-in Linux terminal smoke. Merged as `814fed6a49ee3ae6dcc4d39ce081f40e3d5039e6`. No release.
 
-## VI · Cathedral Life (in progress)
+## VI · Cathedral Life (complete)
 
 Track actually connected bodies independently of the legacy colony names. Distinguish body ancestry inferred from surviving memberships, direct cell lineage, and measured morphology: none requires inventing a species name. An enabled bud must be paid for, inserted through the real engine, and connected, not merely drawn. Report differentiated architecture and movement using reproducible metrics; a bonded bud is a new cell, not a separate organism until an independent component is observed.
 
@@ -114,3 +114,18 @@ A stocked body with a conduit and an intact frontier tip can propose growth beyo
 `archive history [NAME]` reports real body measurements, the observed ancestry ledger, and the latest paid bud. Cathedral requires morphology but does not require Symbiosis. States with Cathedral use v5 and fail closed in older loaders; untouched versions retain their existing encodings. No release.
 
 Local Linux verification uses a deliberately constructed viable connected graph for the actual paid bud, validates rejection of downgrades, and compares exact v5 bytes immediately and after simulation. A separate seeded 520-tick world observed bonded bodies and reproduced its continuation after a mature census. These are reproducible tests, not population-level emergence rates. Exact Windows/Linux CI remains the merge gate.
+
+
+Cathedral Life passed push and PR workflows on Windows and Linux at `9520ee8` (90 tests each), legacy default-state parity, real Linux terminal reopen, and verified observer/archive behavior. Merged as `448c4ac0d8d9b68dae829bb246bfdffe97c9b796`. Fixtures verify mechanics; no claim of long-run spontaneous emergence, and no release.
+
+## VII · Gaia (in progress)
+
+Make regional conditions matter through actual movement and energetic effects, not prescribed organisms. Keep presets reproducible and independently restorable, keep dormant worlds untouched, and record field pressure without claiming global conservation. Optional climate should sustain negative space: disturbances and scarcity can reduce local suitability, not refill empty regions to a quota.
+
+### Gaia closure candidate
+
+Press `g` to enable or pause climate, `G` to switch between Temperate, Arid, and Estuary. Each initialized preset retains its own field clock and scars, even while inactive. A seeded spatial field has temperature and moisture gradients, channel and basin structure, seasonal drought/bloom, bounded currents, and patch-scale disturbances followed by slow recovery. Empty space remains meaningful; this layer never inserts organisms to reach a quota.
+
+The engine applies sampled currents to particle velocity and debits actual upkeep under heat, dryness and local damage. Fertility reduces some upkeep; it does not credit particle energy. The habitat nutrient index has its own replenishment, sink and rounding figures, separate from living particle energy and the Symbiosis resource stock. `archive history` reports each initialized preset and its last measured effects. The terminal marks sparse climate cues only where it would otherwise render empty space. New environments persist as v6; prior worlds and experiments keep their original archive encodings. No release.
+
+Local Linux: 100 tests, including independent preset retention, actual energy debit and motion, deterministic 32×32 climate replay, corrupted/downgraded archive rejection, and a 780-tick engine run through all four seasons. After scenario switches, the original field sample and stage were recovered exactly and subsequent v6 replay matched. These are model results, not real climate predictions. Windows/Linux CI is required before merge.

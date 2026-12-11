@@ -9,6 +9,7 @@ mod colony_history;
 mod density;
 mod ecology;
 mod field;
+mod gaia;
 mod life;
 mod lineage;
 mod memory;
@@ -93,6 +94,14 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
                         }
                         KeyCode::Char('c') if key.kind == KeyEventKind::Press => {
                             app.toggle_cathedral();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('g') if key.kind == KeyEventKind::Press => {
+                            app.set_gaia_enabled(!app.gaia_enabled());
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('G') if key.kind == KeyEventKind::Press => {
+                            app.cycle_gaia_scenario();
                             pace.invalidate();
                         }
                         KeyCode::Char('r') => app.reset_particles(),
