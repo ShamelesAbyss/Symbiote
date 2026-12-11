@@ -163,7 +163,7 @@ Local Linux: 118 Rust tests include serial versus parallel byte equality, true c
 
 Exact Windows/Linux CI passed at `2527f54`, including all 118 tests and a real CLI sweep verifying archive equality at one and two workers, read-only isolation, and import. Merged as `617618cd52e0f645d69e30ba5dc0ec9c2cb5c611`. No release before the certification gates.
 
-## X · Ascension (in progress)
+## X · Ascension (certified)
 
 Certify v0.22.0 with locked Rust builds on Windows and Linux, executable and extracted-package smoke, measured long runs and bounded samples, same-host CPU reference parity, corruption and migration fixtures, and checksums. Production owner settings remain untouched. The release workflow may only promote a certified target revision. The original branding files and the complete memorial tail must match the baseline bytes.
 
@@ -176,3 +176,5 @@ symbiote experiment run --seed 5701 --steps 512 --every 128 --population 576 --w
 ### Ascension certification candidate
 
 Ascension addresses the inherited lint failures rather than muting them. Floating-point min/max stages that intentionally treat NaN are preserved, as are kernel interaction order and the independent CPU reference. Source and lockfile version are 0.22.0. The separately [recorded Linux soak](ASCENSION-VERIFICATION.md) was run on the exact preceding Multiverse commit and is not a checksum record for the release packages. Candidate CI reruns the Linux verification using the extracted package, rechecks seed/census and archive parity, verifies Windows PE and Linux ELF architecture, and exercises both packaged executables. No public promotion without an explicit release marker added after candidate verification.
+
+Exact candidate `11ca423942fcb82165e96f2294377d981b8ac4d7` passed both native package verification jobs and the two Foundation matrices. It was merged as `cd60066648cdceee677bf1fcb85c90fb910fc5db`. The strict candidate detected no Clippy warnings, verified package SHA-256, exercised real Windows and Linux binaries, and completed the Linux package soak. Stable publication requires the separately added release marker and its final checksum round trip; the earlier candidate created no public release.
