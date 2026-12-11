@@ -10,6 +10,10 @@ Integrated checkpoint: five Linux regression tests passed; optimized build passe
 
 Follow-up: bounded legacy decode separates missing from invalid archives. A rejected archive starts a visibly non-saving session, preserving the rejected file and schema. Validate cadence, checked grid dimensions, particle cap and finite values at load; malformed grids, nonfinite deposits and field reinforcement are guarded. Linux exact integrated tree: ten regression tests, formatting and optimized compilation passed. Real Linux PTY test verified save/resume and unchanged corrupt bytes on normal exit. No Windows interactive test or deterministic replay yet.\n\nRemaining Foundation gates: exact-commit Windows/Linux CI and broader review of counter, event and allocation boundaries. The terminal app, renderer, and new legacy decode module have separate boundaries; simulation state is not yet a standalone engine. Strict lint debt is not waived for release. Deterministic archives and atomic persistence remain Chronicle work, not claimed here.
 
+## First CI failures and correction
+
+Linux and Windows both stopped in Clippy before tests: it denied two identical always-false conditions in legacy experimental birth branches and the approximate TAU literal in orbit motion. Replaced the former with two named, disabled feature constants and the latter with Rust’s standard constant; did not relax the workflow. Linux Clippy now exits successfully with 92 warnings still visible; formatting, ten tests, optimized build, and both real terminal smoke checks passed. Exact Windows/Linux CI is the next gate.
+
 ## Dependency order
 
 1. Foundation: correctness, terminal safety, architecture, tests.

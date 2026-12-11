@@ -1892,7 +1892,7 @@ fn apply_pattern_micro_rules(particle: &mut Particle) {
             particle.energy += 0.002 * intensity;
         }
         crate::pattern::PatternKind::Glider => {
-            let angle = particle.genome.orbit * 6.28318 + particle.genome.volatility;
+            let angle = particle.genome.orbit * std::f32::consts::TAU + particle.genome.volatility;
             particle.vx += angle.cos() * 0.00024 * (0.28 + drift * 0.72);
             particle.vy += angle.sin() * 0.00024 * (0.28 + drift * 0.72);
         }
