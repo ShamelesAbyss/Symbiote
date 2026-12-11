@@ -39,6 +39,9 @@ fi
 cmp exported.json expected-export.json
 "$SYMBIOTE_SMOKE_BIN" archive import second-world exported.json
 "$SYMBIOTE_SMOKE_BIN" archive list | grep -qx second-world
+"$SYMBIOTE_SMOKE_BIN" archive history second-world > lineage.json
+grep -q '"retained_entity_events"' lineage.json
+grep -q '"retained_colony_events"' lineage.json
 launch named.log second-world
 after_named=(memory/chronicle/ecosystem.json.gen-*.save)
 test "${after_named[*]}" = "${generations[*]}"

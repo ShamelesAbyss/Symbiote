@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use std::{ffi::OsString, path::Path};
 
 const DIR: &str = "memory/chronicle/archives";
-const USAGE: &str = "Usage: symbiote [--seed U64 | archive list | archive save NAME | archive open NAME | archive import NAME SOURCE | archive export NAME DESTINATION]\nSeeded and named-archive sessions are read-only; the default world is never replaced.";
+const USAGE: &str = "Usage: symbiote [--seed U64 | archive list | archive history [NAME] | archive save NAME | archive open NAME | archive import NAME SOURCE | archive export NAME DESTINATION]\nSeeded and named-archive sessions are read-only; the default world is never replaced.";
 
 pub enum Launch {
     Default,
@@ -35,6 +35,16 @@ pub fn dispatch(args: &[OsString]) -> Result<Option<Launch>> {
                     for label in named_archives::list(root)? {
                         println!("{label}");
                     }
+                }
+                ("history", []) => App::print_current_history()?,
+                ("history", [label]) => {
+                    let label = text(label)?;
+                    let loaded = named_archives::load(root, label, App::open_archive_bytes)?
+                        .ok_or_else(|| anyhow!("archive {label:?} was not found"))?;
+                    for warning in loaded.warnings {
+                        eprintln!("{warning}");
+                    }
+                    loaded.value.print_history()?;
                 }
                 ("save", [label]) => {
                     let bytes = App::current_archive_bytes()?;

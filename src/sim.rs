@@ -2160,6 +2160,7 @@ fn apply_environment_current(particle: &mut Particle, env: Environment) {
 pub fn child_from(parent: Particle, seed: u64) -> Particle {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut child = parent;
+    child.entity_id = None;
 
     child.x += rng.gen_range(-0.04..0.04);
     child.y += rng.gen_range(-0.04..0.04);
@@ -2192,6 +2193,7 @@ pub fn child_from(parent: Particle, seed: u64) -> Particle {
 pub fn fused_child(a: Particle, b: Particle, seed: u64) -> Particle {
     let mut rng = StdRng::seed_from_u64(seed);
     let mut child = a;
+    child.entity_id = None;
 
     child.x = (a.x + b.x) / 2.0 + rng.gen_range(-0.025..0.025);
     child.y = (a.y + b.y) / 2.0 + rng.gen_range(-0.025..0.025);
@@ -2564,6 +2566,7 @@ mod foundation_tests {
     #[test]
     fn particle_recovery_preserves_healthy_fields_and_is_idempotent() {
         let mut particle = Particle {
+            entity_id: None,
             x: 0.25,
             y: f32::NAN,
             vx: 0.05,
@@ -2619,6 +2622,7 @@ mod foundation_tests {
         use crate::field::FieldConfig;
 
         let first = Particle {
+            entity_id: None,
             x: -0.06,
             y: 0.0,
             vx: 0.0,
@@ -2643,6 +2647,7 @@ mod foundation_tests {
             },
         };
         let second = Particle {
+            entity_id: None,
             x: f32::NAN,
             tribe: Tribe::Deep,
             ..first

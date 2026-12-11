@@ -811,6 +811,7 @@ mod tests {
         for x in [-0.14_f32, 0.14_f32] {
             for i in 0..4 {
                 particles.push(Particle {
+                    entity_id: None,
                     x: x + i as f32 * 0.002,
                     y: 0.0,
                     vx: 0.0,
