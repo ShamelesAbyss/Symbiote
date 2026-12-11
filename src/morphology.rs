@@ -86,12 +86,22 @@ struct Node {
     program: Program,
 }
 
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub enum MorphologyBondKind {
+    #[default]
+    Structural,
+    Membrane,
+    Articulation,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct MorphologyBond {
     pub a: EntityId,
     pub b: EntityId,
     pub rest_length: f32,
     pub integrity: f32,
+    #[serde(default)]
+    pub kind: MorphologyBondKind,
 }
 
 impl MorphologyBond {
@@ -123,6 +133,10 @@ pub struct MorphologyStats {
     pub bodies: usize,
     pub largest_body: usize,
     pub differentiated: usize,
+    #[serde(default)]
+    pub membrane_cycles: usize,
+    #[serde(default)]
+    pub segments: usize,
     pub fragmentations: usize,
     pub transferred_energy: f32,
     pub healing_energy: f32,
@@ -215,6 +229,8 @@ impl Morphology {
             .filter(|node| node.program.role != MorphologyRole::Scaffold)
             .count();
         self.stats.fragmentations = self.stats.fragmentations.min(self.nodes.len());
+        (self.stats.membrane_cycles, self.stats.segments) =
+            structural_metrics(self.nodes.len(), &self.bonds, &indices);
     }
 
     pub fn validate_snapshot(&self) -> Result<(), &'static str> {
@@ -256,6 +272,8 @@ impl Morphology {
             || self.stats.bodies > self.nodes.len()
             || self.stats.largest_body > self.nodes.len()
             || self.stats.differentiated > self.nodes.len()
+            || self.stats.membrane_cycles > self.bonds.len()
+            || self.stats.segments > self.nodes.len()
             || self.stats.fragmentations > self.nodes.len()
             || !self.stats.transferred_energy.is_finite()
             || !self.stats.healing_energy.is_finite()
@@ -326,7 +344,11 @@ impl Morphology {
             let dy = b.y - a.y;
             let length = dx.hypot(dy);
             let strain = length / bond.rest_length;
-            let tolerance = 1.7 + (pa.adhesion + pb.adhesion) * 0.45;
+            let tolerance = match bond.kind {
+                MorphologyBondKind::Structural => 1.7,
+                MorphologyBondKind::Membrane => 2.05,
+                MorphologyBondKind::Articulation => 2.2,
+            } + (pa.adhesion + pb.adhesion) * 0.45;
             if strain > tolerance {
                 bond.integrity -= ((strain - tolerance) * 0.18).min(1.0);
                 if bond.integrity <= 0.0 {
@@ -350,7 +372,12 @@ impl Morphology {
             }
 
             if length > 0.000_01 {
-                let stiffness = (pa.elasticity + pb.elasticity) * 0.5;
+                let stiffness = (pa.elasticity + pb.elasticity)
+                    * match bond.kind {
+                        MorphologyBondKind::Structural => 0.5,
+                        MorphologyBondKind::Membrane => 0.58,
+                        MorphologyBondKind::Articulation => 0.24,
+                    };
                 let impulse = ((length - bond.rest_length) * stiffness * bond.integrity * 0.05)
                     .clamp(-0.0015, 0.0015);
                 let vx = (dx / length) * impulse;
@@ -390,10 +417,17 @@ impl Morphology {
 
         let mut degree = vec![0; inputs.len()];
         let mut pairs = BTreeSet::new();
+        let mut membrane_neighbors = vec![Vec::new(); inputs.len()];
         for &bond in &self.bonds {
             degree[indices[&bond.a]] += 1;
             degree[indices[&bond.b]] += 1;
             pairs.insert(bond.pair());
+            if bond.kind == MorphologyBondKind::Membrane {
+                let a = indices[&bond.a];
+                let b = indices[&bond.b];
+                membrane_neighbors[a].push(b);
+                membrane_neighbors[b].push(a);
+            }
         }
         let mut bins: BTreeMap<_, Vec<_>> = BTreeMap::new();
         for (index, &p) in inputs.iter().enumerate() {
@@ -422,7 +456,23 @@ impl Morphology {
                             let dx = b.x - a.x;
                             let dy = b.y - a.y;
                             let length = dx.hypot(dy);
-                            let range = LINK_RANGE * (pa.adhesion + pb.adhesion) * 0.5;
+                            let kind = match (pa.role, pb.role) {
+                                (MorphologyRole::Membrane, MorphologyRole::Membrane) => {
+                                    MorphologyBondKind::Membrane
+                                }
+                                (MorphologyRole::Tip, MorphologyRole::Scaffold)
+                                | (MorphologyRole::Scaffold, MorphologyRole::Tip) => {
+                                    MorphologyBondKind::Articulation
+                                }
+                                _ => MorphologyBondKind::Structural,
+                            };
+                            let closes_local_loop = kind == MorphologyBondKind::Membrane
+                                && membrane_neighbors[i]
+                                    .iter()
+                                    .any(|neighbor| membrane_neighbors[j].contains(neighbor));
+                            let bias = if closes_local_loop { 1.2 } else { 1.0 };
+                            let range = (LINK_RANGE * (pa.adhesion + pb.adhesion) * 0.5 * bias)
+                                .min(LINK_RANGE);
                             if length < 0.005 || length > range {
                                 continue;
                             }
@@ -443,7 +493,12 @@ impl Morphology {
                                 b: b.id,
                                 rest_length: length,
                                 integrity: 1.0,
+                                kind,
                             });
+                            if kind == MorphologyBondKind::Membrane {
+                                membrane_neighbors[i].push(j);
+                                membrane_neighbors[j].push(i);
+                            }
                             degree[i] += 1;
                             degree[j] += 1;
                         }
@@ -456,6 +511,8 @@ impl Morphology {
         stats.bonds = self.bonds.len();
         stats.bodies = bodies;
         stats.largest_body = largest_body;
+        (stats.membrane_cycles, stats.segments) =
+            structural_metrics(inputs.len(), &self.bonds, &indices);
         stats.differentiated = effects
             .iter()
             .filter(|effect| effect.role != MorphologyRole::Scaffold)
@@ -509,6 +566,46 @@ fn components(
             .filter(|&size| size >= 2)
             .unwrap_or(0),
     )
+}
+
+// Cycle rank counts independent graph loops, not enclosed physical volume.
+// Segments are bonded blocks after cutting the intentionally soft articulations.
+fn structural_metrics(
+    count: usize,
+    bonds: &[MorphologyBond],
+    indices: &BTreeMap<EntityId, usize>,
+) -> (usize, usize) {
+    let mut membrane_roots: Vec<_> = (0..count).collect();
+    let mut segment_roots = membrane_roots.clone();
+    let mut participants = vec![false; count];
+    let mut cycles = 0;
+    for bond in bonds {
+        let a = indices[&bond.a];
+        let b = indices[&bond.b];
+        participants[a] = true;
+        participants[b] = true;
+        if bond.kind == MorphologyBondKind::Membrane {
+            let ra = find(&mut membrane_roots, a);
+            let rb = find(&mut membrane_roots, b);
+            if ra == rb {
+                cycles += 1;
+            } else {
+                membrane_roots[ra.max(rb)] = ra.min(rb);
+            }
+        }
+        if bond.kind != MorphologyBondKind::Articulation {
+            let ra = find(&mut segment_roots, a);
+            let rb = find(&mut segment_roots, b);
+            segment_roots[ra.max(rb)] = ra.min(rb);
+        }
+    }
+    let segments = participants
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, present)| present.then(|| find(&mut segment_roots, index)))
+        .collect::<BTreeSet<_>>()
+        .len();
+    (cycles, segments)
 }
 
 #[cfg(test)]
@@ -620,5 +717,50 @@ mod tests {
         points[1].energy = -0.01;
         let step = graph.advance(&points).unwrap();
         assert!(step.effects.iter().all(|effect| effect.energy_delta == 0.0));
+    }
+
+    #[test]
+    fn membrane_bonds_close_a_measurable_structural_cycle() {
+        let mut ledger = LineageLedger::default();
+        let points = [(0.0, 0.0), (0.02, 0.0), (0.01, 0.018)].map(|(x, y)| MorphologyInput {
+            id: ledger.birth(0, None).unwrap(),
+            x,
+            y,
+            energy: 50.0,
+        });
+        let mut graph = Morphology::default();
+        graph.advance(&points).unwrap();
+        graph.bonds.clear();
+        for node in &mut graph.nodes {
+            node.program.role = MorphologyRole::Membrane;
+        }
+        let stats = graph.advance(&points).unwrap().stats;
+        assert_eq!(stats.bonds, 3);
+        assert_eq!(stats.membrane_cycles, 1);
+        assert_eq!(stats.segments, 1);
+        assert!(graph
+            .bonds()
+            .iter()
+            .all(|bond| bond.kind == MorphologyBondKind::Membrane));
+    }
+
+    #[test]
+    fn articulation_is_a_soft_joint_between_measured_segments() {
+        let mut points = pair();
+        let mut graph = Morphology::default();
+        graph.advance(&points).unwrap();
+        graph.bonds.clear();
+        graph.nodes[0].program.role = MorphologyRole::Tip;
+        graph.nodes[1].program.role = MorphologyRole::Scaffold;
+        let stats = graph.advance(&points).unwrap().stats;
+        assert_eq!(stats.bodies, 1);
+        assert_eq!(stats.segments, 2);
+        assert_eq!(graph.bonds()[0].kind, MorphologyBondKind::Articulation);
+        let mut rigid = graph.clone();
+        rigid.bonds[0].kind = MorphologyBondKind::Structural;
+        points[0].x += 0.01;
+        let soft = graph.advance(&points).unwrap();
+        let stiff = rigid.advance(&points).unwrap();
+        assert!(soft.effects[0].dvx.abs() < stiff.effects[0].dvx.abs());
     }
 }
