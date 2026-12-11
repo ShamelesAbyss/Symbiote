@@ -49,12 +49,24 @@ impl SymbiosisStats {
     pub fn validate_snapshot(&self) -> Result<(), &'static str> {
         if self.cooperative_hunts > self.predations
             || [
-                self.mutualisms, self.commensalisms, self.parasitisms, self.predations,
-                self.cooperative_hunts, self.host_stresses, self.signal_contacts,
+                self.mutualisms,
+                self.commensalisms,
+                self.parasitisms,
+                self.predations,
+                self.cooperative_hunts,
+                self.host_stresses,
+                self.signal_contacts,
                 self.displaced_competitors,
-            ].into_iter().any(|count| count > MAX_POPULATION)
-            || [self.transferred_energy, self.maintenance_loss, self.conversion_loss]
-                .into_iter().any(|value| !value.is_finite() || !(0.0..=327_680.0).contains(&value))
+            ]
+            .into_iter()
+            .any(|count| count > MAX_POPULATION)
+            || [
+                self.transferred_energy,
+                self.maintenance_loss,
+                self.conversion_loss,
+            ]
+            .into_iter()
+            .any(|value| !value.is_finite() || !(0.0..=327_680.0).contains(&value))
             || self.conversion_loss > self.transferred_energy
         {
             return Err("invalid symbiosis tick ledger");
@@ -96,7 +108,9 @@ fn transfer(
     efficiency: f64,
     stats: &mut SymbiosisStats,
 ) -> bool {
-    let gross = requested.min(energy[donor]).min((MAX_ENERGY - energy[recipient]) / efficiency);
+    let gross = requested
+        .min(energy[donor])
+        .min((MAX_ENERGY - energy[recipient]) / efficiency);
     if donor == recipient || gross <= 0.0 {
         return false;
     }
@@ -129,8 +143,9 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
     if ordered.windows(2).any(|p| p[0].id == p[1].id) {
         return Err("duplicate symbiosis entity ID");
     }
-    if ordered.iter().any(|p| !p.energy.is_finite() || !(-4.0..=4.0).contains(&p.x)
-        || !(-4.0..=4.0).contains(&p.y)) {
+    if ordered.iter().any(|p| {
+        !p.energy.is_finite() || !(-4.0..=4.0).contains(&p.x) || !(-4.0..=4.0).contains(&p.y)
+    }) {
         return Err("invalid symbiosis input");
     }
     ordered.retain(|p| (0.0..=MAX_ENERGY as f32).contains(&p.energy));
@@ -181,9 +196,11 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
         if niches[i] != Niche::Producer || energy[i] < 1.0 {
             continue;
         }
-        if let Some(j) = contacts[i].iter().map(|(_, j)| *j).find(|j| {
-            niches[*j] == Niche::Recycler && !protected[*j] && energy[*j] < 159.0
-        }) {
+        if let Some(j) = contacts[i]
+            .iter()
+            .map(|(_, j)| *j)
+            .find(|j| niches[*j] == Niche::Recycler && !protected[*j] && energy[*j] < 159.0)
+        {
             // Sponsor food buys protection, not a reciprocal energy refund.
             // Both partners are less attractive to hunters this tick.
             if transfer(&mut energy, i, j, 0.26, 0.90, &mut stats) {
@@ -203,9 +220,10 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
             continue;
         }
         energy[i] -= gross;
-        let receiver = contacts[i].iter().map(|(_, j)| *j).find(|j| {
-            niches[*j] == Niche::Commensal && energy[*j] < MAX_ENERGY
-        });
+        let receiver = contacts[i]
+            .iter()
+            .map(|(_, j)| *j)
+            .find(|j| niches[*j] == Niche::Commensal && energy[*j] < MAX_ENERGY);
         if let Some(j) = receiver {
             let received = (gross * 0.8).min(MAX_ENERGY - energy[j]);
             energy[j] += received;
@@ -220,10 +238,16 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
     let mut hunter_used = vec![false; ordered.len()];
     for (i, a) in ordered.iter().enumerate() {
         let neighbors = &contacts[i];
-        let local = |role| neighbors.iter().map(|(_, j)| *j).find(|j| niches[*j] == role);
+        let local = |role| {
+            neighbors
+                .iter()
+                .map(|(_, j)| *j)
+                .find(|j| niches[*j] == role)
+        };
         match niches[i] {
             Niche::Commensal => {
-                if local(Niche::Producer).is_none() && local(Niche::Recycler).is_none()
+                if local(Niche::Producer).is_none()
+                    && local(Niche::Recycler).is_none()
                     && energy[i] > 0.0
                 {
                     spend(&mut energy[i], 0.09, &mut stats);
@@ -244,10 +268,15 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
             }
             Niche::Hunter if !hunter_used[i] && energy[i] < 156.0 => {
                 if let Some((dist, prey)) = neighbors.iter().copied().find(|(_, j)| {
-                    niches[*j] != Niche::Hunter && !protected[*j] && !hunted[*j] && energy[*j] >= 2.0
+                    niches[*j] != Niche::Hunter
+                        && !protected[*j]
+                        && !hunted[*j]
+                        && energy[*j] >= 2.0
                 }) {
                     let partner = neighbors.iter().map(|(_, j)| *j).find(|j| {
-                        niches[*j] == Niche::Hunter && !hunter_used[*j] && energy[*j] < 156.0
+                        niches[*j] == Niche::Hunter
+                            && !hunter_used[*j]
+                            && energy[*j] < 156.0
                             && contacts[*j].iter().any(|(_, k)| *k == prey)
                     });
                     let did_hunt = if let Some(j) = partner {
@@ -276,10 +305,13 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
             Niche::Generalist => {
                 // Crowding pressure is restricted to a lower-energy, same-species
                 // contestant at contact; the stronger cell does not acquire this energy.
-                if energy[i] > 0.0 && neighbors.iter().any(|(d, j)| {
-                    *d <= CONTACT2 * 0.25 && ordered[*j].species == a.species
-                        && f64::from(ordered[*j].energy) >= f64::from(a.energy) + 2.0
-                }) {
+                if energy[i] > 0.0
+                    && neighbors.iter().any(|(d, j)| {
+                        *d <= CONTACT2 * 0.25
+                            && ordered[*j].species == a.species
+                            && f64::from(ordered[*j].energy) >= f64::from(a.energy) + 2.0
+                    })
+                {
                     spend(&mut energy[i], 0.025, &mut stats);
                     stats.displaced_competitors += 1;
                 }
@@ -288,10 +320,17 @@ pub fn step(inputs: &[SymbiosisInput]) -> Result<SymbiosisStep, &'static str> {
         }
     }
 
-    let effects = ordered.iter().zip(&energy).filter_map(|(p, updated)| {
-        let energy_delta = (*updated - f64::from(p.energy)) as f32;
-        (energy_delta != 0.0).then_some(SymbiosisEffect { id: p.id, energy_delta })
-    }).collect();
+    let effects = ordered
+        .iter()
+        .zip(&energy)
+        .filter_map(|(p, updated)| {
+            let energy_delta = (*updated - f64::from(p.energy)) as f32;
+            (energy_delta != 0.0).then_some(SymbiosisEffect {
+                id: p.id,
+                energy_delta,
+            })
+        })
+        .collect();
     debug_assert!(stats.validate_snapshot().is_ok());
     Ok(SymbiosisStep { effects, stats })
 }
@@ -311,7 +350,10 @@ mod tests {
     }
 
     fn delta(tick: &SymbiosisStep, input: SymbiosisInput) -> f32 {
-        tick.effects.iter().find(|e| e.id == input.id).map_or(0.0, |e| e.energy_delta)
+        tick.effects
+            .iter()
+            .find(|e| e.id == input.id)
+            .map_or(0.0, |e| e.energy_delta)
     }
 
     fn assert_budget(tick: &SymbiosisStep, inputs: &[SymbiosisInput]) {
@@ -411,7 +453,11 @@ mod tests {
         let second = step(&[a, b, negative]).unwrap();
         assert_eq!(first.stats, second.stats);
         assert_eq!(first.effects.len(), second.effects.len());
-        assert!(first.effects.iter().zip(&second.effects).all(|(a, b)| a.id == b.id && a.energy_delta == b.energy_delta));
+        assert!(first
+            .effects
+            .iter()
+            .zip(&second.effects)
+            .all(|(a, b)| a.id == b.id && a.energy_delta == b.energy_delta));
         assert_budget(&first, &inputs);
         assert!(step(&[a, a]).is_err());
         assert!(step(&[cell(1, 3, f32::NAN, 50.0)]).is_err());
