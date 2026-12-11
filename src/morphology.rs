@@ -155,6 +155,56 @@ pub struct Morphology {
     stats: MorphologyStats,
 }
 
+/// A live roster sample. Species keys report observed composition, not ancestry.
+#[derive(Clone, Copy, Debug)]
+pub struct CathedralInput {
+    pub id: EntityId,
+    pub species: u64,
+    pub x: f32,
+    pub y: f32,
+    pub vx: f32,
+    pub vy: f32,
+    pub energy: f32,
+}
+
+/// Read-only, current-tick topology. Anchor is the lowest member ID, not a
+/// persistent body identity. 'Viable' is an operational growth-eligibility
+/// proxy, not a prediction of survival or reproduction.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct CathedralBody {
+    pub anchor: EntityId,
+    pub members: Vec<EntityId>,
+    pub species_count: usize,
+    pub bonds: usize,
+    pub cycle_rank: usize,
+    pub membrane_cycle_rank: usize,
+    pub branch_points: usize,
+    pub segments: usize,
+    pub articulation_chain: usize,
+    pub scaffold: usize,
+    pub conduit: usize,
+    pub membrane: usize,
+    pub tips: usize,
+    pub centroid_x: f32,
+    pub centroid_y: f32,
+    /// Magnitude of mean velocity, versus mean magnitude of velocity (speed).
+    pub drift: f32,
+    pub speed: f32,
+    pub mean_energy: f32,
+    pub viable: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BudCandidate {
+    pub parent: EntityId,
+    pub x: f32,
+    pub y: f32,
+    pub energy_cost: f32,
+    pub offspring_energy: f32,
+}
+
+const BUD_LENGTH: f32 = 0.06;
+
 impl Morphology {
     pub fn stats(&self) -> MorphologyStats {
         self.stats
@@ -232,6 +282,238 @@ impl Morphology {
         self.stats.fragmentations = self.stats.fragmentations.min(self.nodes.len());
         (self.stats.membrane_cycles, self.stats.segments) =
             structural_metrics(self.nodes.len(), &self.bonds, &indices);
+    }
+
+    pub fn observe_bodies(
+        &self,
+        inputs: &[CathedralInput],
+    ) -> Result<Vec<CathedralBody>, &'static str> {
+        let input = cathedral_roster(inputs)?;
+        let mut groups: BTreeMap<_, Vec<MorphologyBond>> = BTreeMap::new();
+        let indices: BTreeMap<_, _> = input
+            .keys()
+            .copied()
+            .enumerate()
+            .map(|(i, id)| (id, i))
+            .collect();
+        let active: Vec<_> = self
+            .bonds
+            .iter()
+            .copied()
+            .filter(|b| indices.contains_key(&b.a) && indices.contains_key(&b.b))
+            .collect();
+        let mut roots: Vec<_> = (0..input.len()).collect();
+        for bond in &active {
+            let ra = find(&mut roots, indices[&bond.a]);
+            let rb = find(&mut roots, indices[&bond.b]);
+            roots[ra.max(rb)] = ra.min(rb);
+        }
+        for bond in active {
+            groups
+                .entry(find(&mut roots, indices[&bond.a]))
+                .or_default()
+                .push(bond);
+        }
+
+        let mut result = Vec::with_capacity(groups.len());
+        for (_, bonds) in groups {
+            let members: Vec<_> = bonds
+                .iter()
+                .flat_map(|b| [b.a, b.b])
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let local: BTreeMap<_, _> = members
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(i, id)| (id, i))
+                .collect();
+            let mut degree = vec![0; members.len()];
+            for b in &bonds {
+                degree[local[&b.a]] += 1;
+                degree[local[&b.b]] += 1;
+            }
+            let mut species = BTreeSet::new();
+            let (mut scaffold, mut conduit, mut membrane, mut tips) = (0, 0, 0, 0);
+            let (mut x, mut y, mut vx, mut vy, mut speed, mut energy) =
+                (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+            for id in &members {
+                let p = input[id];
+                species.insert(p.species);
+                let index = self
+                    .nodes
+                    .binary_search_by_key(id, |node| node.id)
+                    .map_err(|_| "unknown cathedral bond endpoint")?;
+                match self.nodes[index].program.role {
+                    MorphologyRole::Scaffold => scaffold += 1,
+                    MorphologyRole::Conduit => conduit += 1,
+                    MorphologyRole::Membrane => membrane += 1,
+                    MorphologyRole::Tip => tips += 1,
+                }
+                x += f64::from(p.x);
+                y += f64::from(p.y);
+                vx += f64::from(p.vx);
+                vy += f64::from(p.vy);
+                speed += f64::from(p.vx).hypot(f64::from(p.vy));
+                energy += f64::from(p.energy);
+            }
+            let n = members.len() as f64;
+            let mean_energy = (energy / n) as f32;
+            let drift = (vx.hypot(vy) / n) as f32;
+            let speed = (speed / n) as f32;
+            if !drift.is_finite() || !speed.is_finite() || !mean_energy.is_finite() {
+                return Err("cathedral observation outside measurement range");
+            }
+            let (membrane_cycle_rank, segments) = structural_metrics(members.len(), &bonds, &local);
+            result.push(CathedralBody {
+                anchor: members[0],
+                cycle_rank: bonds.len() + 1 - members.len(),
+                viable: members.len() >= 4
+                    && conduit != 0
+                    && mean_energy >= 45.0
+                    && bonds.iter().all(|b| b.integrity >= 0.5),
+                members,
+                bonds: bonds.len(),
+                species_count: species.len(),
+                membrane_cycle_rank,
+                branch_points: degree.into_iter().filter(|&d| d >= 3).count(),
+                segments,
+                articulation_chain: longest_articulation_chain(local.len(), &bonds, &local),
+                scaffold,
+                conduit,
+                membrane,
+                tips,
+                centroid_x: (x / n) as f32,
+                centroid_y: (y / n) as f32,
+                drift,
+                speed,
+                mean_energy,
+            });
+        }
+        Ok(result)
+    }
+
+    /// Offer at most eight local candidates and at most one per viable body,
+    /// without mutating particles, lineage or graph. Placement follows the
+    /// frontier joint outward; a tip may fail for crowding or lack of reserve.
+    pub fn bud_candidates(
+        &self,
+        inputs: &[CathedralInput],
+    ) -> Result<Vec<BudCandidate>, &'static str> {
+        let roster = cathedral_roster(inputs)?;
+        let bodies = self.observe_bodies(inputs)?;
+        let mut adjacent: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for b in &self.bonds {
+            if roster.contains_key(&b.a) && roster.contains_key(&b.b) {
+                adjacent.entry(b.a).or_default().push((b.b, b.integrity));
+                adjacent.entry(b.b).or_default().push((b.a, b.integrity));
+            }
+        }
+        // Binned placement collision checking covers the entire live roster,
+        // including unbonded neighbors, without scanning the whole world per tip.
+        let cell = |x: f32, y: f32| {
+            (
+                (x / BUD_LENGTH).floor() as i32,
+                (y / BUD_LENGTH).floor() as i32,
+            )
+        };
+        let mut bins: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for p in inputs {
+            bins.entry(cell(p.x, p.y)).or_default().push((p.x, p.y));
+        }
+        let mut proposals = Vec::new();
+        for body in bodies.iter().filter(|b| b.viable) {
+            if proposals.len() == 8 {
+                break;
+            }
+            for id in &body.members {
+                let p = roster[id];
+                let node_idx = self
+                    .nodes
+                    .binary_search_by_key(id, |node| node.id)
+                    .map_err(|_| "unknown cathedral bud tip")?;
+                let program = self.nodes[node_idx].program;
+                if program.role != MorphologyRole::Tip
+                    || !(75.0..=ENERGY_CEILING).contains(&p.energy)
+                {
+                    continue;
+                }
+                let [(peer, integrity)] = adjacent[id].as_slice() else {
+                    continue;
+                };
+                if *integrity < 0.65 {
+                    continue;
+                }
+                let peer = roster[peer];
+                let dx = p.x - peer.x;
+                let dy = p.y - peer.y;
+                let length = dx.hypot(dy);
+                if length < 0.005 {
+                    continue;
+                }
+                let x = p.x + dx * (BUD_LENGTH / length);
+                let y = p.y + dy * (BUD_LENGTH / length);
+                if !(-4.0..=4.0).contains(&x) || !(-4.0..=4.0).contains(&y) {
+                    continue;
+                }
+                let (cx, cy) = cell(x, y);
+                let crowded = (cx - 1..=cx + 1).any(|a| {
+                    (cy - 1..=cy + 1).any(|b| {
+                        bins.get(&(a, b))
+                            .into_iter()
+                            .flatten()
+                            .any(|(px, py)| (px - x).hypot(py - y) < 0.028)
+                    })
+                });
+                if !crowded {
+                    proposals.push(BudCandidate {
+                        parent: *id,
+                        x,
+                        y,
+                        energy_cost: 18.0,
+                        offspring_energy: 12.0,
+                    });
+                    bins.entry((cx, cy)).or_default().push((x, y));
+                    break;
+                }
+            }
+        }
+        Ok(proposals)
+    }
+
+    /// Attach a funded native-lineage birth at the candidate's rest length.
+    /// No mutation on failed preconditions; call before committing the birth.
+    pub fn link_bud(&mut self, parent: EntityId, child: EntityId, seed: u64) -> bool {
+        let Ok(i) = self.nodes.binary_search_by_key(&parent, |n| n.id) else {
+            return false;
+        };
+        let mut links = self.bonds.iter().filter(|b| b.a == parent || b.b == parent);
+        if self.nodes[i].program.role != MorphologyRole::Tip
+            || !links.next().is_some_and(|b| b.integrity >= 0.65)
+            || links.next().is_some()
+            || self.nodes[i].program.branch_budget < 2
+            || self.bonds.len() == MAX_BONDS
+            || !self.inherit(child, parent, seed)
+        {
+            return false;
+        }
+        let a = parent.min(child);
+        let b = parent.max(child);
+        let index = self.bonds.partition_point(|bond| bond.pair() < (a, b));
+        self.bonds.insert(
+            index,
+            MorphologyBond {
+                a,
+                b,
+                rest_length: BUD_LENGTH,
+                integrity: 0.8,
+                kind: MorphologyBondKind::Articulation,
+            },
+        );
+        let roster: Vec<_> = self.entity_ids().collect();
+        self.retain_living(&roster);
+        true
     }
 
     pub fn validate_snapshot(&self) -> Result<(), &'static str> {
@@ -624,6 +906,113 @@ fn structural_metrics(
     (cycles, segments)
 }
 
+fn cathedral_roster(
+    inputs: &[CathedralInput],
+) -> Result<BTreeMap<EntityId, &CathedralInput>, &'static str> {
+    if inputs.len() > MAX_NODES {
+        return Err("cathedral roster capacity exceeded");
+    }
+    let mut roster = BTreeMap::new();
+    for p in inputs {
+        if p.id.get() == 0
+            || !(-4.0..=4.0).contains(&p.x)
+            || !(-4.0..=4.0).contains(&p.y)
+            || !p.vx.is_finite()
+            || !p.vy.is_finite()
+            || !p.energy.is_finite()
+            || roster.insert(p.id, p).is_some()
+        {
+            return Err("invalid cathedral roster observation");
+        }
+    }
+    Ok(roster)
+}
+
+// Collapse bonded blocks after cutting soft joints, then measure the longest
+// unbranched path between segment endpoints/branch points. A closed loop is
+// reported by cycle rank instead; do not count closed walks as a chain.
+fn longest_articulation_chain(
+    count: usize,
+    bonds: &[MorphologyBond],
+    indices: &BTreeMap<EntityId, usize>,
+) -> usize {
+    let mut parents: Vec<_> = (0..count).collect();
+    for bond in bonds
+        .iter()
+        .filter(|b| b.kind != MorphologyBondKind::Articulation)
+    {
+        let a = find(&mut parents, indices[&bond.a]);
+        let b = find(&mut parents, indices[&bond.b]);
+        parents[a.max(b)] = a.min(b);
+    }
+    let mut edges = vec![BTreeSet::new(); count];
+    for bond in bonds
+        .iter()
+        .filter(|b| b.kind == MorphologyBondKind::Articulation)
+    {
+        let a = find(&mut parents, indices[&bond.a]);
+        let b = find(&mut parents, indices[&bond.b]);
+        if a != b {
+            edges[a].insert(b);
+            edges[b].insert(a);
+        }
+    }
+    let mut longest = 0;
+    for (start, exits) in edges.iter().enumerate().filter(|(_, e)| e.len() != 2) {
+        for &next in exits {
+            let mut prev = start;
+            let mut at = next;
+            let mut length = 1;
+            while at != start && edges[at].len() == 2 {
+                let Some(&following) = edges[at].iter().find(|&peer| *peer != prev) else {
+                    break;
+                };
+                prev = at;
+                at = following;
+                length += 1;
+            }
+            if at != start {
+                longest = longest.max(length);
+            }
+        }
+    }
+    longest
+}
+
+impl CathedralBody {
+    /// Cheap internal checks. An archive reader must also compare against the
+    /// live roster (or recompute from its graph and particle observations).
+    pub fn validate_snapshot(&self) -> Result<(), &'static str> {
+        let n = self.members.len();
+        let roles = [self.scaffold, self.conduit, self.membrane, self.tips];
+        if !(2..=MAX_NODES).contains(&n)
+            || self.members.first() != Some(&self.anchor)
+            || self.anchor.get() == 0
+            || !self.members.windows(2).all(|ids| ids[0] < ids[1])
+            || !(n - 1..=n * MAX_DEGREE / 2).contains(&self.bonds)
+            || self.cycle_rank != self.bonds + 1 - n
+            || self.membrane_cycle_rank > self.cycle_rank
+            || !(1..=n).contains(&self.segments)
+            || self.articulation_chain >= self.segments
+            || self.branch_points > n
+            || !(1..=n).contains(&self.species_count)
+            || roles.iter().any(|&c| c > n)
+            || roles.iter().sum::<usize>() != n
+            || !(-4.0..=4.0).contains(&self.centroid_x)
+            || !(-4.0..=4.0).contains(&self.centroid_y)
+            || !self.drift.is_finite()
+            || self.drift < 0.0
+            || !self.speed.is_finite()
+            || self.speed < 0.0
+            || !self.mean_energy.is_finite()
+            || (self.viable && (n < 4 || self.conduit == 0 || self.mean_energy < 45.0))
+        {
+            return Err("invalid cathedral body snapshot");
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -778,5 +1167,160 @@ mod tests {
         let soft = graph.advance(&points).unwrap();
         let stiff = rigid.advance(&points).unwrap();
         assert!(soft.effects[0].dvx.abs() < stiff.effects[0].dvx.abs());
+    }
+
+    // Construct measured fixtures directly, independent of incidental founder seeds.
+    fn cathedral_fixture(
+        links: &[(usize, usize, MorphologyBondKind)],
+    ) -> (Morphology, Vec<CathedralInput>) {
+        let mut ledger = LineageLedger::default();
+        let inputs: Vec<_> = (0..8)
+            .map(|i| CathedralInput {
+                id: ledger.birth(0, None).unwrap(),
+                species: if i % 3 == 0 { 17 } else { 23 },
+                x: i as f32 * 0.051,
+                y: 0.0,
+                vx: if i % 2 == 0 { 0.1 } else { -0.1 },
+                vy: 0.0,
+                energy: 90.0,
+            })
+            .collect();
+        let mut graph = Morphology::default();
+        graph.nodes = inputs
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let mut program = Program::founder(p.id);
+                program.role = match i % 4 {
+                    0 => MorphologyRole::Tip,
+                    1 => MorphologyRole::Conduit,
+                    _ => MorphologyRole::Membrane,
+                };
+                program.branch_budget = 6;
+                Node { id: p.id, program }
+            })
+            .collect();
+        graph.bonds = links
+            .iter()
+            .map(|&(a, b, kind)| MorphologyBond {
+                a: inputs[a].id,
+                b: inputs[b].id,
+                rest_length: BUD_LENGTH,
+                integrity: 0.9,
+                kind,
+            })
+            .collect();
+        graph.bonds.sort_by_key(|b| b.pair());
+        graph.retain_living(&inputs.iter().map(|p| p.id).collect::<Vec<_>>());
+        (graph, inputs)
+    }
+
+    #[test]
+    fn cathedral_measures_real_motion_membership_cycles_and_segments() {
+        use MorphologyBondKind::{Articulation, Membrane};
+        let (graph, mut p) = cathedral_fixture(&[
+            (0, 1, Articulation),
+            (1, 2, Articulation),
+            (2, 3, Membrane),
+            (2, 4, Membrane),
+            (3, 4, Membrane),
+        ]);
+        let bodies = graph.observe_bodies(&p).unwrap();
+        let body = &bodies[0];
+        assert_eq!(bodies.len(), 1);
+        assert_eq!(
+            body.members,
+            p[..5].iter().map(|c| c.id).collect::<Vec<_>>()
+        );
+        assert_eq!(body.species_count, 2);
+        assert_eq!(body.membrane_cycle_rank, 1);
+        assert_eq!(body.cycle_rank, 1);
+        assert_eq!(body.branch_points, 1);
+        assert_eq!(body.segments, 3);
+        assert_eq!(body.articulation_chain, 2);
+        assert!(body.speed > body.drift);
+        assert!(body.viable);
+        body.validate_snapshot().unwrap();
+        p.reverse();
+        assert_eq!(graph.observe_bodies(&p).unwrap(), bodies);
+        p.push(p[0]);
+        assert!(graph.observe_bodies(&p).is_err());
+    }
+
+    #[test]
+    fn cathedral_bud_requires_open_viable_tip_and_survives_next_step() {
+        use MorphologyBondKind::Structural;
+        let (mut graph, mut p) =
+            cathedral_fixture(&[(0, 1, Structural), (1, 2, Structural), (2, 3, Structural)]);
+        let candidates = graph.bud_candidates(&p).unwrap();
+        let bud = candidates[0];
+        assert_eq!(candidates.len(), 1);
+        let mut obstructed = p.clone();
+        obstructed[4].x = bud.x;
+        obstructed[4].y = bud.y;
+        assert!(graph.bud_candidates(&obstructed).unwrap().is_empty());
+        let mut starved = p.clone();
+        starved[0].energy = 74.0;
+        assert!(graph.bud_candidates(&starved).unwrap().is_empty());
+        assert_eq!(bud.parent, p[0].id);
+        assert!(bud.x < p[0].x && bud.energy_cost > bud.offspring_energy);
+        let mut ledger = LineageLedger::default();
+        for _ in &p {
+            ledger.birth(0, None).unwrap();
+        }
+        let child = ledger.birth(0, Some(bud.parent)).unwrap();
+        assert!(!graph.link_bud(bud.parent, bud.parent, 42));
+        p[0].energy -= bud.energy_cost;
+        p.push(CathedralInput {
+            id: child,
+            species: p[0].species,
+            x: bud.x,
+            y: bud.y,
+            vx: 0.0,
+            vy: 0.0,
+            energy: bud.offspring_energy,
+        });
+        assert!(graph.link_bud(bud.parent, child, 42));
+        graph.validate_snapshot().unwrap();
+        let roster: Vec<_> = p
+            .iter()
+            .map(|c| MorphologyInput {
+                id: c.id,
+                x: c.x,
+                y: c.y,
+                energy: c.energy,
+            })
+            .collect();
+        graph.advance(&roster).unwrap();
+        assert!(graph
+            .bonds()
+            .iter()
+            .any(|b| b.a == bud.parent && b.b == child));
+    }
+
+    #[test]
+    fn structural_break_leaves_two_observable_viable_fragments() {
+        use MorphologyBondKind::Structural;
+        let links: Vec<_> = (0..7).map(|i| (i, i + 1, Structural)).collect();
+        let (mut graph, mut p) = cathedral_fixture(&links);
+        assert_eq!(graph.observe_bodies(&p).unwrap().len(), 1);
+        for cell in &mut p[4..] {
+            cell.x += 0.60;
+        }
+        let morphology: Vec<_> = p
+            .iter()
+            .map(|c| MorphologyInput {
+                id: c.id,
+                x: c.x,
+                y: c.y,
+                energy: c.energy,
+            })
+            .collect();
+        let step = graph.advance(&morphology).unwrap();
+        let fragments = graph.observe_bodies(&p).unwrap();
+        assert_eq!(step.stats.fragmentations, 1);
+        assert_eq!(fragments.len(), 2);
+        assert!(fragments.iter().all(|b| b.viable));
+        assert_eq!(fragments.iter().map(|b| b.members.len()).sum::<usize>(), 8);
     }
 }

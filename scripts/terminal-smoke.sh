@@ -101,3 +101,27 @@ grep -q '"version":4' symbiosis.json
 "$SYMBIOTE_SMOKE_BIN" archive history symbiosis-world > symbiosis-history.json
 grep -q '"symbiosis"' symbiosis-history.json
 echo "Symbiosis and Morphogenesis co-enable, save, reopen, and report passed."
+
+# Cathedral uses real morphology but does not require the Symbiosis experiment.
+mkdir ../cathedral-world
+cd ../cathedral-world
+(
+  sleep 1
+  printf mc
+  sleep 2
+  printf q
+) | timeout 15s script --quiet --return --flush \
+  --command 'stty rows 34 cols 118; exec "$SYMBIOTE_SMOKE_BIN"' cathedral-enabled.log >/dev/null
+grep -aqF $'\033[?1049l' cathedral-enabled.log
+launch cathedral-resume.log
+grep -aqF 'c ON' cathedral-resume.log
+if grep -aqF 'save protected' cathedral-resume.log; then
+  echo "An opt-in Cathedral world failed to resume" >&2
+  exit 1
+fi
+"$SYMBIOTE_SMOKE_BIN" archive save cathedral-world
+"$SYMBIOTE_SMOKE_BIN" archive export cathedral-world cathedral.json
+grep -q '"version":5' cathedral.json
+"$SYMBIOTE_SMOKE_BIN" archive history cathedral-world > cathedral-history.json
+grep -q '"cathedral"' cathedral-history.json
+echo "Cathedral opt-in, save, reopen, and archive report passed."
