@@ -4,7 +4,7 @@ use anyhow::{anyhow, bail, Result};
 use std::{ffi::OsString, path::Path};
 
 const DIR: &str = "memory/chronicle/archives";
-const USAGE: &str = "Usage: symbiote [--benchmark SEED POPULATION STEPS | --seed U64 | archive list | archive history [NAME] | archive save NAME | archive open NAME | archive import NAME SOURCE | archive export NAME DESTINATION]\nSeeded and named-archive sessions are read-only; the default world is never replaced.";
+const USAGE: &str = "Usage: symbiote [--benchmark SEED POPULATION STEPS | --benchmark-reference SEED POPULATION STEPS | --seed U64 | archive list | archive history [NAME] | archive save NAME | archive open NAME | archive import NAME SOURCE | archive export NAME DESTINATION]\nSeeded and named-archive sessions are read-only; the default world is never replaced.";
 
 pub enum Launch {
     Default,
@@ -24,11 +24,14 @@ pub fn dispatch(args: &[OsString]) -> Result<Option<Launch>> {
             println!("{USAGE}");
             return Ok(None);
         }
-        [flag, seed, population, steps] if flag == "--benchmark" => {
+        [flag, seed, population, steps]
+            if flag == "--benchmark" || flag == "--benchmark-reference" =>
+        {
             crate::velocity_profile::run(
                 text(seed)?.parse()?,
                 text(population)?.parse()?,
                 text(steps)?.parse()?,
+                flag == "--benchmark-reference",
             )?;
             return Ok(None);
         }

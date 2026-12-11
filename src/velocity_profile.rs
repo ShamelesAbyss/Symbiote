@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 const WARMUP: usize = 8;
 const MAX_STEPS: usize = 300;
 
-pub fn run(seed: u64, population: usize, steps: usize) -> Result<()> {
+pub fn run(seed: u64, population: usize, steps: usize, reference: bool) -> Result<()> {
     ensure!(
         (1..=MAX_PARTICLES).contains(&population),
         "population must be 1..={MAX_PARTICLES}"
@@ -17,12 +17,12 @@ pub fn run(seed: u64, population: usize, steps: usize) -> Result<()> {
     );
     let mut app = App::benchmark_world(seed, population);
     for _ in 0..WARMUP {
-        app.step();
+        app.measured_step(reference);
     }
     let started = Instant::now();
     let mut kernel = Duration::ZERO;
     for _ in 0..steps {
-        kernel += app.measured_step();
+        kernel += app.measured_step(reference);
     }
     let elapsed = started.elapsed().as_secs_f64();
     ensure!(

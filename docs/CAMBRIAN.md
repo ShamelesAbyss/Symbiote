@@ -52,3 +52,7 @@ Use `symbiote archive history [NAME]` for JSON history of the current or named s
 ## III · Velocity (in progress)
 
 Chronicle passed Windows and Linux for `7c5a049` (42 tests), merged as `46fae0b313bc83094e6ca58ffa26700e22f7eade`. Start profiling from that CPU reference before changing production dynamics. See [Velocity benchmark](VELOCITY.md) for commands, host and results.
+
+### Velocity closure candidate
+
+The CPU spatial grid plus independent frame/step pacing passed 48 local tests and real Linux terminal smoke. At a fixed 1,760-particle seed and 80-step workload, the paired median moved from 39.231 to 94.759 ticks/s with matching state fingerprints. The brute-force CPU reference is retained. [Method, results and caveats](VELOCITY.md). Await exact Windows/Linux CI before declaring this milestone complete.

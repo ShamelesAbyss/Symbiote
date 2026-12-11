@@ -20,3 +20,19 @@ Each run creates a new read-only seeded world, warms up eight ticks and measures
 | 1,760 | 42.480, 41.758, 41.223 | 41.758 | 99.18–99.22% | `3fd0b4710053fd3b` |
 
 At 1,760 particles the primary source loop considers up to 3,095,840 directed pairs before filters. Preserving candidate order and side effects matters: test the optimized pass against the CPU reference on identical seeds and boundary cases. These short fixtures do not certify mature-world or render-inclusive 30 TPS.
+
+## Indexed engine: paired results
+
+The integrated binary retains the full-scan oracle under `--benchmark-reference`; `--benchmark` uses the default grid. I ran three sequential reference/grid pairs per population on the same Linux runner with seed 5701, the same eight warmup ticks and 80 measured steps, with no concurrent benchmark. Candidate visits preserve original source index order and the original pair tests; small or unsupported layouts fall back to the reference.
+
+| Particles | Reference median ticks/s | Grid median ticks/s | Grid speedup |
+|---:|---:|---:|---:|
+| 576 | 341.386 | 705.031 | 2.07× |
+| 1,152 | 89.719 | 204.247 | 2.28× |
+| 1,760 | 39.231 | 94.759 | 2.42× |
+
+All 18 paired samples matched the expected saved-state fingerprint for their population. The test suite independently compares complete saved state at two additional fixed workloads and checks pair behavior across environments and grid boundaries. The 30 TPS target was exceeded on this headless fixture, not certified on the user's machine or for mature worlds including the renderer.
+
+In three separate 118×36 Linux PTY sessions, verified paused idle over 3 seconds used 0.15–0.17 process CPU seconds and 5,339–5,377 output bytes before pacing. With pacing, each paused sample recorded zero output bytes and no CPU time at the counter’s resolution. This does not mean the application consumes zero CPU under load or on all terminals.
+
+Local integrated checkpoint: 48 Rust tests, fmt, Clippy, optimized build and real Linux terminal smoke passed. Cross-platform CI remains the merge gate; no GPU backend is justified by this fixture alone.

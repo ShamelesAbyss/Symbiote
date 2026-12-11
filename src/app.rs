@@ -14,7 +14,7 @@ use crate::{
     sim::{
         apply_axiom_imprint, build_rule_matrix, child_from, fused_child,
         lineage_axiom_imprint_strength, mutate_rules, scale_axiom_imprint, step_particles,
-        RuleMatrix,
+        step_particles_reference, RuleMatrix,
     },
     smarticles::SmarticleField,
     species::{derive_archetype, Archetype, SpeciesBank},
@@ -391,16 +391,16 @@ impl App {
     }
 
     pub fn step(&mut self) {
-        self.step_inner(None);
+        self.step_inner(None, false);
     }
 
-    pub(crate) fn measured_step(&mut self) -> std::time::Duration {
+    pub(crate) fn measured_step(&mut self, reference: bool) -> std::time::Duration {
         let mut particle_phase = std::time::Duration::ZERO;
-        self.step_inner(Some(&mut particle_phase));
+        self.step_inner(Some(&mut particle_phase), reference);
         particle_phase
     }
 
-    fn step_inner(&mut self, particle_phase: Option<&mut std::time::Duration>) {
+    fn step_inner(&mut self, particle_phase: Option<&mut std::time::Duration>, reference: bool) {
         self.pattern_field.step();
 
         if self.age % 16 == 0 {
@@ -442,7 +442,12 @@ impl App {
             .collect();
 
         let particle_started = particle_phase.as_ref().map(|_| std::time::Instant::now());
-        let report = step_particles(
+        let kernel = if reference {
+            step_particles_reference
+        } else {
+            step_particles
+        };
+        let report = kernel(
             &mut self.particles,
             &self.rules,
             self.environment,
@@ -2111,5 +2116,28 @@ mod chronicle_tests {
             &crate::chronicle_schema::encode(&migrated.snapshot()).unwrap()
         )
         .is_ok());
+    }
+}
+
+#[cfg(test)]
+mod velocity_oracle {
+    use super::*;
+
+    #[test]
+    fn accelerated_full_steps_match_reference_saved_state() {
+        for seed in [5701, 8702] {
+            let mut indexed = App::benchmark_world(seed, 160);
+            let mut baseline = App::benchmark_world(seed, 160);
+            for _ in 0..80 {
+                indexed.measured_step(false);
+                baseline.measured_step(true);
+            }
+            let actual = crate::chronicle_schema::encode(&indexed.snapshot()).unwrap();
+            let expected = crate::chronicle_schema::encode(&baseline.snapshot()).unwrap();
+            assert!(
+                actual == expected,
+                "complete archive differs for seed {seed}"
+            );
+        }
     }
 }
