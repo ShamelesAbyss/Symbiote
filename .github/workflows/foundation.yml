@@ -43,6 +43,12 @@ jobs:
         run: cargo test --locked --all-targets
       - name: Compile the optimized terminal executable
         run: cargo build --locked --release
+      - name: Compare the dormant world to Velocity on this OS
+        shell: bash
+        run: |
+          bin=target/release/symbiote
+          if [[ "$RUNNER_OS" == "Windows" ]]; then bin+=.exe; fi
+          bash scripts/check-velocity-parity.sh "$bin"
       - name: Exercise the Linux terminal and save protection
         if: runner.os == 'Linux'
         shell: bash

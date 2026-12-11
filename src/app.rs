@@ -2232,11 +2232,13 @@ mod chronicle_tests {
     }
 
     #[test]
-    fn dormant_world_retains_v2_fingerprint() {
+    fn dormant_world_retains_v2_encoding_and_matches_untouched_twin() {
         let mut world = deterministic_fixture(5701);
+        let mut untouched = deterministic_fixture(5701);
         world.set_morphology_enabled(false);
         for _ in 0..88 {
             world.step();
+            untouched.step();
         }
         let bytes = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
         assert!(
@@ -2247,7 +2249,10 @@ mod chronicle_tests {
                 .get("morphology")
                 .is_none()
         );
-        assert_eq!(world.benchmark_fingerprint().unwrap(), 0x0e3f9f03486ea24a);
+        assert_eq!(
+            bytes,
+            crate::chronicle_schema::encode(&untouched.snapshot()).unwrap()
+        );
         assert!(App::decode_chronicle(&bytes).is_ok());
     }
 
