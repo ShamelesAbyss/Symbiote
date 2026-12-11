@@ -11,7 +11,9 @@ use crate::{
 
 use rand::{rngs::StdRng, Rng, SeedableRng};
 
-pub type RuleMatrix = [[f32; TRIBE_COUNT]; TRIBE_COUNT];
+// Two reserved rows/columns retain legacy save compatibility and seed layout.
+const SAVED_RULE_SLOTS: usize = 8;
+pub type RuleMatrix = [[f32; SAVED_RULE_SLOTS]; SAVED_RULE_SLOTS];
 
 const MIN_DISTANCE: f32 = 0.011;
 const FRICTION: f32 = 0.912;
@@ -39,7 +41,7 @@ pub struct StepReport {
 
 pub fn build_rule_matrix(seed: u64) -> RuleMatrix {
     let mut rng = StdRng::seed_from_u64(seed);
-    let mut matrix = [[0.0; TRIBE_COUNT]; TRIBE_COUNT];
+    let mut matrix = [[0.0; SAVED_RULE_SLOTS]; SAVED_RULE_SLOTS];
 
     for row in matrix.iter_mut() {
         for value in row.iter_mut() {
@@ -51,6 +53,9 @@ pub fn build_rule_matrix(seed: u64) -> RuleMatrix {
 }
 
 pub fn mutate_rules(rules: &mut RuleMatrix, seed: u64, intensity: f32) {
+    if !intensity.is_finite() || intensity <= 0.0 {
+        return;
+    }
     let mut rng = StdRng::seed_from_u64(seed);
 
     for row in rules.iter_mut() {
@@ -73,14 +78,9 @@ pub fn step_particles(
 ) -> StepReport {
     let snapshot = particles.to_vec();
 
-    let snapshot_archetypes = snapshot
-        .iter()
-        .map(|particle| {
-            particle
-                .species_id
-                .and_then(|id| archetypes.get(id as usize).copied().flatten())
-        })
-        .collect::<Vec<_>>();
+    // Supplied in particle order, with cluster-local overrides resolved by the caller.
+    let snapshot_archetypes = archetypes;
+    debug_assert_eq!(snapshot_archetypes.len(), snapshot.len());
 
     let harvester_particles = snapshot
         .iter()
@@ -102,6 +102,7 @@ pub fn step_particles(
     let substrate_ratio = living_substrate as f32 / total_substrate.max(1) as f32;
 
     let low_substrate = substrate_ratio < LOW_SUBSTRATE_RATIO;
+    // Genesis leaves population feedback inactive; local trophic behavior still runs.
     let harvester_overgrowth = false;
     let reaper_pressure_needed = false;
 
@@ -1215,9 +1216,9 @@ fn field_polarity_response(
 fn matrix_pressure(rules: &RuleMatrix) -> f32 {
     let mut total = 0.0;
 
-    for row in rules {
-        for value in row {
-            total += value.abs();
+    for row in rules.iter().take(TRIBE_COUNT) {
+        for value in row.iter().take(TRIBE_COUNT) {
+            if value.is_finite() { total += value.abs(); }
         }
     }
 
@@ -1227,8 +1228,8 @@ fn matrix_pressure(rules: &RuleMatrix) -> f32 {
 fn matrix_attraction(rules: &RuleMatrix) -> f32 {
     let mut total = 0.0;
 
-    for row in rules {
-        for value in row {
+    for row in rules.iter().take(TRIBE_COUNT) {
+        for value in row.iter().take(TRIBE_COUNT) {
             if *value > 0.0 {
                 total += *value;
             }
@@ -1241,8 +1242,8 @@ fn matrix_attraction(rules: &RuleMatrix) -> f32 {
 fn matrix_repulsion(rules: &RuleMatrix) -> f32 {
     let mut total = 0.0;
 
-    for row in rules {
-        for value in row {
+    for row in rules.iter().take(TRIBE_COUNT) {
+        for value in row.iter().take(TRIBE_COUNT) {
             if *value < 0.0 {
                 total += value.abs();
             }
@@ -2491,4 +2492,28 @@ fn roll_rare_trait(rng: &mut StdRng, genome: Genome, mass: f32) -> RareTrait {
 
 fn mutate_float(value: f32, amount: f32, min: f32, max: f32, rng: &mut StdRng) -> f32 {
     (value + rng.gen_range(-amount..amount)).clamp(min, max)
+}
+
+#[cfg(test)]
+mod foundation_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_unused_rule_slots_do_not_affect_live_statistics() {
+        let mut rules = [[0.0; SAVED_RULE_SLOTS]; SAVED_RULE_SLOTS];
+        rules[TRIBE_COUNT][0] = 1.0;
+        rules[0][TRIBE_COUNT] = -1.0;
+        assert_eq!(matrix_pressure(&rules), 0.0);
+        assert_eq!(matrix_attraction(&rules), 0.0);
+        assert_eq!(matrix_repulsion(&rules), 0.0);
+        assert!(serde_json::from_str::<RuleMatrix>(&serde_json::to_string(&rules).unwrap()).is_ok());
+    }
+
+    #[test]
+    fn tribe_indices_cover_each_real_tribe_once() {
+        for index in 0..TRIBE_COUNT {
+            assert_eq!(Tribe::from_index(index).index(), index);
+        }
+        assert_eq!(Tribe::from_index(TRIBE_COUNT), Tribe::from_index(0));
+    }
 }
