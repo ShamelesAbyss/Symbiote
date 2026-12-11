@@ -154,6 +154,28 @@ impl Morphology {
         &self.bonds
     }
 
+    /// Obtain roles for bonded nodes in one pass for simulation-wide consumers.
+    pub fn bonded_roles(&self) -> BTreeMap<EntityId, MorphologyRole> {
+        let bonded: BTreeSet<_> = self
+            .bonds
+            .iter()
+            .flat_map(|bond| [bond.a, bond.b])
+            .collect();
+        self.nodes
+            .iter()
+            .filter(|node| bonded.contains(&node.id))
+            .map(|node| (node.id, node.program.role))
+            .collect()
+    }
+
+    pub fn bonded_role(&self, id: EntityId) -> Option<MorphologyRole> {
+        let index = self.nodes.binary_search_by_key(&id, |node| node.id).ok()?;
+        self.bonds
+            .iter()
+            .any(|bond| bond.a == id || bond.b == id)
+            .then_some(self.nodes[index].program.role)
+    }
+
     /// Copy a known parent's developmental program, with a deterministic mutation.
     /// Return false when the parent has no recorded program or the child exists.
     pub fn inherit(&mut self, child: EntityId, parent: EntityId, mutation_seed: u64) -> bool {
@@ -570,9 +592,16 @@ mod tests {
         let points = pair();
         graph.advance(&points).unwrap();
         assert_eq!(graph.stats().bonds, 1);
+        assert_eq!(graph.bonded_roles().len(), 2);
+        assert_eq!(
+            graph.bonded_role(points[0].id),
+            Some(graph.nodes[0].program.role)
+        );
         graph.retain_living(&[points[0].id]);
         assert_eq!(graph.stats().bonds, 0);
         assert_eq!(graph.stats().bodies, 0);
+        assert!(graph.bonded_roles().is_empty());
+        assert_eq!(graph.bonded_role(points[0].id), None);
         assert_eq!(graph.nodes.len(), 1);
         graph.validate_snapshot().unwrap();
     }
