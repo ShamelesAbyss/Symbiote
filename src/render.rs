@@ -45,14 +45,15 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
         ])
         .split(area);
 
-    render_header(f, root[0], app);
+    let gaia = app.gaia_stage();
+    render_header(f, root[0], app, gaia.as_ref());
 
     let body = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(70), Constraint::Percentage(30)])
         .split(root[1]);
 
-    render_world(f, body[0], app);
+    render_world(f, body[0], app, gaia.is_some());
 
     let side = Layout::default()
         .direction(Direction::Vertical)
@@ -69,10 +70,10 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
     render_species(f, side[2], app);
     render_events(f, side[3], app);
     render_metrics(f, root[2], app);
-    render_footer(f, root[3], app);
+    render_footer(f, root[3], app, gaia.as_ref());
 }
 
-fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
+fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, gaia: Option<&crate::gaia::GaiaStage>) {
     let status = if app.save_protection.is_some() {
         "save protected"
     } else if app.observer.paused() {
@@ -89,7 +90,7 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
         .filter(|cluster| cluster.archetype_override.is_some())
         .count();
 
-    let lines = vec![
+    let mut lines = vec![
         Line::from(vec![
             Span::styled(
                 " ◉ SYMBIOTE ",
@@ -167,13 +168,35 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
         ]),
     ];
 
+    if let Some(stage) = gaia {
+        let (min_x, max_x, min_y, max_y) = app.observer.bounds();
+        let reading = app
+            .gaia_sample((min_x + max_x) * 0.5, (min_y + max_y) * 0.5)
+            .map(|sample| {
+                format!(
+                    " | center T{:.2} M{:.2} {}",
+                    sample.temperature,
+                    sample.moisture,
+                    gaia_current(sample.current_x, sample.current_y)
+                )
+            })
+            .unwrap_or_default();
+        lines.push(Line::from(Span::styled(
+            format!(
+                " GAIA {:?}{reading} | x hazard/scar | blue dot moist refuge | G scenario",
+                stage.season
+            ),
+            Style::default().fg(Color::LightCyan),
+        )));
+    }
+
     f.render_widget(
         Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" LIFE CORE ")),
         area,
     );
 }
 
-fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
+fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
     let width = area.width.saturating_sub(2) as usize;
     let height = area.height.saturating_sub(2) as usize;
 
@@ -299,10 +322,10 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
 
     let mut lines = Vec::new();
 
-    for row in cells {
+    for (y, row) in cells.into_iter().enumerate() {
         let mut spans = Vec::new();
 
-        for cell in row {
+        for (x, cell) in row.into_iter().enumerate() {
             if cell.trail {
                 spans.push(Span::styled("·", Style::default().fg(Color::DarkGray)));
             } else if cell.membrane {
@@ -327,7 +350,17 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
                 let (glyph, color) = cell.axiom.unwrap();
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
             } else if cell.count == 0 {
-                spans.push(Span::raw(" "));
+                let marker = if gaia_visible && gaia_marker_site(x, y) {
+                    camera_screen_to_world(app, x, y, width, height)
+                        .and_then(|(wx, wy)| app.gaia_sample(wx, wy))
+                        .and_then(gaia_marker)
+                } else {
+                    None
+                };
+                spans.push(marker.map_or_else(
+                    || Span::raw(" "),
+                    |(glyph, color)| Span::styled(glyph, Style::default().fg(color)),
+                ));
             } else {
                 let tribe = cell.dominant_tribe();
                 let avg_health = cell.health / cell.count as f32;
@@ -2184,7 +2217,66 @@ fn render_metrics(f: &mut Frame<'_>, area: Rect, app: &App) {
     );
 }
 
-fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
+fn gaia_marker_site(x: usize, y: usize) -> bool {
+    // At most one site per 8 x 5 tile, and only empty render cells may use it.
+    x % 8 == 3 && y % 5 == 2
+}
+
+fn gaia_current(x: f32, y: f32) -> &'static str {
+    if !x.is_finite() || !y.is_finite() || x.abs().max(y.abs()) < 0.006 {
+        "·"
+    } else if x.abs() >= y.abs() {
+        if x < 0.0 { "←" } else { "→" }
+    } else if y < 0.0 {
+        "↑"
+    } else {
+        "↓"
+    }
+}
+
+fn gaia_marker(sample: crate::gaia::GaiaSample) -> Option<(&'static str, Color)> {
+    if sample.scar >= 0.30 || sample.hazard >= 0.45 {
+        Some(("×", Color::DarkGray))
+    } else if sample.moisture >= 0.62 && sample.hazard < 0.15 {
+        Some(("·", Color::Blue))
+    } else if sample.current_x.abs().max(sample.current_y.abs()) >= 0.009 {
+        Some((
+            gaia_current(sample.current_x, sample.current_y),
+            Color::DarkGray,
+        ))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod gaia_view_tests {
+    use super::{gaia_current, gaia_marker_site};
+
+    #[test]
+    fn habitat_marks_use_one_site_per_complete_tile() {
+        let mut selected = 0;
+        for y in 0..20 {
+            for x in 0..32 {
+                if gaia_marker_site(x, y) {
+                    selected += 1;
+                }
+            }
+        }
+        assert_eq!(selected, 16);
+    }
+
+    #[test]
+    fn currents_follow_terminal_coordinates_without_marking_calm() {
+        assert_eq!(gaia_current(0.001, 0.001), "·");
+        assert_eq!(gaia_current(f32::NAN, 0.008), "·");
+        assert_eq!(gaia_current(-0.008, 0.003), "←");
+        assert_eq!(gaia_current(0.002, -0.009), "↑");
+        assert_eq!(gaia_current(0.002, 0.009), "↓");
+    }
+}
+
+fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App, stage: Option<&crate::gaia::GaiaStage>) {
     let cathedral = if app.cathedral_running() {
         format!(" c ON B{}", app.cathedral_body_count())
     } else if app.cathedral_enabled() {
@@ -2216,7 +2308,13 @@ fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
     } else {
         morphology_status(None)
     };
-    let line = Line::from(vec![
+    let gaia = stage.map(|stage| {
+        Span::styled(
+            format!(" g ON {:?} |", stage.scenario),
+            Style::default().fg(Color::LightCyan),
+        )
+    });
+    let mut line = Line::from(vec![
         Span::styled(
             " CONTROLS ",
             Style::default()
@@ -2239,6 +2337,10 @@ fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
             Style::default().fg(Color::Gray),
         ),
     ]);
+
+    if let Some(gaia) = gaia {
+        line.spans.insert(1, gaia);
+    }
 
     f.render_widget(
         Paragraph::new(line).block(Block::default().borders(Borders::ALL)),
