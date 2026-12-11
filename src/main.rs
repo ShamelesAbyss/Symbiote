@@ -8,19 +8,17 @@ mod life;
 mod memory;
 mod particle;
 mod pattern;
+mod persistence;
 mod render;
 mod sim;
 mod smarticles;
 mod species;
+mod terminal_session;
 mod tree;
 
 use anyhow::Result;
 use app::App;
-use crossterm::{
-    event::{self, Event, KeyCode, MouseEventKind},
-    execute,
-    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
-};
+use crossterm::event::{self, Event, KeyCode, MouseEventKind};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
     io,
@@ -30,16 +28,19 @@ use std::{
 fn main() -> Result<()> {
     let _ = pattern::bootstrap_pattern_layer(0);
 
-    enable_raw_mode()?;
+    let session = terminal_session::Session::enter()?;
+    let run = run_observatory();
+    let restored = session.finish();
+    match (run, restored) {
+        (Err(run), Err(restore)) => {
+            Err(run.context(format!("terminal restoration also failed: {restore}")))
+        }
+        (run, restored) => run.and(restored.map_err(Into::into)),
+    }
+}
 
-    let mut stdout = io::stdout();
-    execute!(
-        stdout,
-        EnterAlternateScreen,
-        crossterm::event::EnableMouseCapture
-    )?;
-
-    let backend = CrosstermBackend::new(stdout);
+fn run_observatory() -> Result<()> {
+    let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
     let mut app = App::new();
@@ -83,14 +84,6 @@ fn main() -> Result<()> {
     }
 
     app.save_all();
-
-    disable_raw_mode()?;
-    execute!(
-        terminal.backend_mut(),
-        crossterm::event::DisableMouseCapture,
-        LeaveAlternateScreen
-    )?;
-    terminal.show_cursor()?;
 
     Ok(())
 }

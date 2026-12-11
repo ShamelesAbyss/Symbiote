@@ -1,0 +1,45 @@
+name: Foundation
+on:
+  push:
+    branches: [main, 'cambrian/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, windows-2022]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify memorial bytes and original artwork
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=b4b937770f8a18091d2172aaba77fc37dd0ccb21
+          extract() {
+            git show "$1:README.md" | sed -n '/^### In Loving Memory of Ashlan Haley Rapponotti$/,/^\*\*Forever loved\. Forever missed\. Forever remembered\.\*\* 💜$/p'
+          }
+          extract "$base" > baseline-memorial
+          extract HEAD > current-memorial
+          test -s baseline-memorial
+          cmp baseline-memorial current-memorial
+          git diff --exit-code "$base" HEAD -- assets/brand
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Report Clippy diagnostics
+        run: cargo clippy --locked --all-targets
+      - name: Test the checked-in Rust dependencies and targets
+        run: cargo test --locked --all-targets
+      - name: Compile the optimized terminal executable
+        run: cargo build --locked --release

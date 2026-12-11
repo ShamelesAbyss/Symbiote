@@ -12,8 +12,10 @@ pub enum Tribe {
 }
 
 impl Tribe {
+    pub const COUNT: usize = 6;
+
     pub fn from_index(index: usize) -> Self {
-        match index % 6 {
+        match index % Self::COUNT {
             0 => Self::Blood,
             1 => Self::Moss,
             2 => Self::Deep,

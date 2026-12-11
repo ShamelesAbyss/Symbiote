@@ -161,6 +161,11 @@ pub struct CellularAutomata {
     pub cells: Vec<Cell>,
 }
 
+// Keep the historical Genesis behavior. These experimental spontaneous births
+// remain inactive; locally triggered nutrient and spore behavior is unchanged.
+const ENABLE_SPONTANEOUS_BLOOM_NUTRIENTS: bool = false;
+const ENABLE_SPONTANEOUS_RECOVERY_SPORES: bool = false;
+
 impl CellularAutomata {
     pub fn new(seed: u64, width: usize, height: usize) -> Self {
         let width = width.max(24);
@@ -178,8 +183,19 @@ impl CellularAutomata {
         substrate
     }
 
+    pub fn has_valid_layout(&self) -> bool {
+        self.width > 0
+            && self.height > 0
+            && self.width <= isize::MAX as usize
+            && self.height <= isize::MAX as usize
+            && self.width.checked_mul(self.height) == Some(self.cells.len())
+    }
+
     pub fn tick(&mut self, smarticle_field: &SmarticleField) {
-        self.cycle += 1;
+        if !self.has_valid_layout() {
+            return;
+        }
+        self.cycle = self.cycle.saturating_add(1);
 
         let snapshot = self.cells.clone();
         let living = snapshot.iter().filter(|cell| cell.kind.is_alive()).count();
@@ -300,14 +316,16 @@ impl CellularAutomata {
                             next.energy = 27.0;
                             next.age = 0;
                             next.tribe_hint = self.local_tribe_hint(&snapshot, x, y);
-                        } else if false && bloom_mode && seed_roll < 160 + morph_roll_bonus.min(55)
+                        } else if ENABLE_SPONTANEOUS_BLOOM_NUTRIENTS
+                            && bloom_mode
+                            && seed_roll < 160 + morph_roll_bonus.min(55)
                         {
                             next.kind = CellKind::Nutrient;
                             next.energy = 38.0;
                             next.age = 0;
                             next.tribe_hint = seed_roll % 6;
                             next.signal.growth = (next.signal.growth + 0.06).clamp(0.0, 1.0);
-                        } else if false
+                        } else if ENABLE_SPONTANEOUS_RECOVERY_SPORES
                             && recovery_mode
                             && seed_roll < 70 + morph_roll_bonus.min(35)
                         {
@@ -683,6 +701,9 @@ impl CellularAutomata {
         }
     }
     pub fn deposit_particle(&mut self, particle: &Particle, archetype: Option<Archetype>) {
+        if !particle.energy.is_finite() {
+            return;
+        }
         let Some((x, y)) = self.world_to_grid(particle.x, particle.y) else {
             return;
         };
@@ -753,6 +774,9 @@ impl CellularAutomata {
     }
 
     pub fn deposit_signal(&mut self, x: f32, y: f32, kind: SignalKind, amount: f32) {
+        if !amount.is_finite() {
+            return;
+        }
         let Some((gx, gy)) = self.world_to_grid(x, y) else {
             return;
         };
@@ -777,6 +801,9 @@ impl CellularAutomata {
     }
 
     pub fn consume_at(&mut self, x: f32, y: f32, power: f32, compost: bool) -> Option<CellKind> {
+        if !power.is_finite() || power <= 0.0 {
+            return None;
+        }
         let (gx, gy) = self.world_to_grid(x, y)?;
         let idx = self.idx(gx, gy);
         let cell = &mut self.cells[idx];
@@ -1149,7 +1176,8 @@ impl CellularAutomata {
     }
 
     fn world_to_grid(&self, x: f32, y: f32) -> Option<(usize, usize)> {
-        if !(-1.25..=1.25).contains(&x) || !(-1.25..=1.25).contains(&y) {
+        if !self.has_valid_layout() || !(-1.25..=1.25).contains(&x) || !(-1.25..=1.25).contains(&y)
+        {
             return None;
         }
 
@@ -1427,4 +1455,46 @@ fn pressure_escape_bonus(
     }
 
     (open as f32 * 0.012 - blocked as f32 * 0.004).clamp(-0.05, 0.08)
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn malformed_saved_grid_cannot_be_indexed_or_stepped() {
+        let mut grid = CellularAutomata {
+            width: usize::MAX,
+            height: 2,
+            seed: 7,
+            cycle: 0,
+            cells: vec![Cell::default()],
+        };
+        assert!(!grid.has_valid_layout());
+        assert_eq!(grid.influence_at(0.0, 0.0), CellKind::Empty);
+        grid.tick(&SmarticleField::from_seed(7));
+        assert_eq!(grid.cycle, 0);
+    }
+
+    #[test]
+    fn nonfinite_signal_and_consumption_do_not_corrupt_cell() {
+        let mut grid = CellularAutomata {
+            width: 1,
+            height: 1,
+            seed: 7,
+            cycle: 0,
+            cells: vec![Cell {
+                kind: CellKind::Life,
+                energy: 12.0,
+                ..Cell::default()
+            }],
+        };
+        grid.deposit_signal(0.0, 0.0, SignalKind::Growth, f32::NAN);
+        assert_eq!(grid.signal_at(0.0, 0.0).growth, 0.0);
+        assert!(grid.consume_at(0.0, 0.0, f32::INFINITY, false).is_none());
+        assert!(grid.consume_at(0.0, 0.0, -5.0, false).is_none());
+        assert_eq!(grid.cells[0].energy, 12.0);
+        grid.deposit_signal(0.0, 0.0, SignalKind::Growth, 0.2);
+        assert_eq!(grid.signal_at(0.0, 0.0).growth, 0.2);
+    }
 }

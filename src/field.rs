@@ -69,6 +69,23 @@ impl FieldCell {
         vy: f32,
         config: FieldConfig,
     ) {
+        if ![
+            signature.stability,
+            signature.pulse,
+            signature.drift,
+            signature.cohesion,
+            signature.fertility,
+            signature.danger,
+            vx,
+            vy,
+            config.max_intensity,
+        ]
+        .into_iter()
+        .all(f32::is_finite)
+            || config.max_intensity < 0.0
+        {
+            return;
+        }
         let incoming = signature.intensity().clamp(0.0, config.max_intensity);
         let blend = (0.18 + incoming * 0.34).clamp(0.18, 0.52);
 
@@ -388,4 +405,25 @@ impl PatternField {
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t.clamp(0.0, 1.0)
+}
+
+#[cfg(test)]
+mod boundary_tests {
+    use super::*;
+
+    #[test]
+    fn an_invalid_reinforcement_cannot_poison_a_field_sample() {
+        let mut field = PatternField::new(96, 48, FieldConfig::default());
+        let mut signature = PatternSignature::dormant();
+        signature.stability = 1.0;
+        field.reinforce_world(0.0, 0.0, signature, 0.0, 0.0);
+        let before = field.sample_world(0.0, 0.0).intensity;
+        assert!(before > 0.0);
+        signature.danger = f32::NAN;
+        field.reinforce_world(0.0, 0.0, signature, 0.0, 0.0);
+        signature.danger = 0.0;
+        field.reinforce_world(0.0, 0.0, signature, f32::INFINITY, 0.0);
+        assert_eq!(field.sample_world(0.0, 0.0).intensity, before);
+        assert!(field.sample_world(0.0, 0.0).danger.is_finite());
+    }
 }
