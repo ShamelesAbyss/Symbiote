@@ -75,7 +75,7 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
 fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
     let status = if app.save_protection.is_some() {
         "save protected"
-    } else if app.paused {
+    } else if app.observer.paused() {
         "paused"
     } else {
         "alive"
@@ -158,7 +158,7 @@ fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
             Span::styled(" | ", Style::default().fg(Color::DarkGray)),
             Span::styled(
                 status,
-                Style::default().fg(if app.paused {
+                Style::default().fg(if app.observer.paused() {
                     Color::Yellow
                 } else {
                     Color::Green
@@ -466,17 +466,6 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
     );
 }
 
-fn camera_bounds(app: &App) -> (f32, f32, f32, f32) {
-    let zoom = app.camera_zoom.clamp(1.0, 6.0);
-    let half = 1.2 / zoom;
-
-    let max_center = (1.2 - half).max(0.0);
-    let cx = app.camera_x.clamp(-max_center, max_center);
-    let cy = app.camera_y.clamp(-max_center, max_center);
-
-    (cx - half, cx + half, cy - half, cy + half)
-}
-
 fn camera_screen_to_world(
     app: &App,
     sx: usize,
@@ -488,7 +477,7 @@ fn camera_screen_to_world(
         return None;
     }
 
-    let (min_x, max_x, min_y, max_y) = camera_bounds(app);
+    let (min_x, max_x, min_y, max_y) = app.observer.bounds();
 
     let fx = if width <= 1 {
         0.5
@@ -516,7 +505,7 @@ fn camera_world_to_screen(
         return None;
     }
 
-    let (min_x, max_x, min_y, max_y) = camera_bounds(app);
+    let (min_x, max_x, min_y, max_y) = app.observer.bounds();
 
     if wx < min_x || wx > max_x || wy < min_y || wy > max_y {
         return None;

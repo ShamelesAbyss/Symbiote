@@ -1,3 +1,4 @@
+use crate::observer::ObserverState;
 use crate::{
     automata::CellularAutomata,
     cluster::{ClusterEvents, ClusterTracker},
@@ -209,8 +210,7 @@ pub struct App {
     pub seed: u64,
     pub age: u64,
     pub generation: u64,
-    pub paused: bool,
-    pub tick_ms: u64,
+    pub observer: ObserverState,
     pub energy: f32,
     pub cohesion: f32,
     pub chaos: f32,
@@ -223,9 +223,6 @@ pub struct App {
     pub matrix_pressure: f32,
     pub environment: Environment,
     pub events: VecDeque<String>,
-    pub camera_x: f32,
-    pub camera_y: f32,
-    pub camera_zoom: f32,
     pub save_protection: Option<String>,
 }
 
@@ -233,7 +230,6 @@ impl App {
     pub fn new() -> Self {
         let save_protection = match Self::load_ecosystem() {
             Ok(Some(mut restored)) => {
-                restored.paused = false;
                 restored.measure();
                 restored.measure_matrix();
                 restored
@@ -266,8 +262,7 @@ impl App {
             seed,
             age: 0,
             generation: 0,
-            paused: false,
-            tick_ms: 120,
+            observer: ObserverState::new(120),
             energy: 0.0,
             cohesion: 0.0,
             chaos: 0.0,
@@ -279,9 +274,6 @@ impl App {
             matrix_pressure: 0.0,
             environment: Environment::Calm,
             events: VecDeque::new(),
-            camera_x: 0.0,
-            camera_y: 0.0,
-            camera_zoom: 1.0,
             save_protection,
         };
 
@@ -1146,64 +1138,6 @@ impl App {
         self.reset_particles();
         self.push_event("new trunk-root symbiote seed generated");
     }
-    pub fn speed_up(&mut self) {
-        self.tick_ms = self.tick_ms.saturating_sub(4).max(4);
-    }
-
-    pub fn slow_down(&mut self) {
-        self.tick_ms = (self.tick_ms + 4).min(220);
-    }
-
-    pub fn zoom_in(&mut self) {
-        self.camera_zoom = (self.camera_zoom * 1.16).clamp(1.0, 6.0);
-        self.clamp_camera();
-    }
-
-    pub fn zoom_out(&mut self) {
-        self.camera_zoom = (self.camera_zoom / 1.16).clamp(1.0, 6.0);
-        self.clamp_camera();
-    }
-
-    pub fn pan_left(&mut self) {
-        self.camera_x -= self.camera_pan_step();
-        self.clamp_camera();
-    }
-
-    pub fn pan_right(&mut self) {
-        self.camera_x += self.camera_pan_step();
-        self.clamp_camera();
-    }
-
-    pub fn pan_up(&mut self) {
-        self.camera_y -= self.camera_pan_step();
-        self.clamp_camera();
-    }
-
-    pub fn pan_down(&mut self) {
-        self.camera_y += self.camera_pan_step();
-        self.clamp_camera();
-    }
-
-    pub fn reset_camera(&mut self) {
-        self.camera_x = 0.0;
-        self.camera_y = 0.0;
-        self.camera_zoom = 1.0;
-    }
-
-    fn camera_pan_step(&self) -> f32 {
-        (0.12 / self.camera_zoom.max(1.0)).clamp(0.018, 0.12)
-    }
-
-    fn clamp_camera(&mut self) {
-        self.camera_zoom = self.camera_zoom.clamp(1.0, 6.0);
-
-        let half_view = 1.2 / self.camera_zoom;
-        let max_center = (1.2 - half_view).max(0.0);
-
-        self.camera_x = self.camera_x.clamp(-max_center, max_center);
-        self.camera_y = self.camera_y.clamp(-max_center, max_center);
-    }
-
     pub fn save_all(&mut self) {
         if self.save_protection.is_some() {
             return;
@@ -1305,8 +1239,7 @@ impl App {
             seed: state.seed,
             age: state.age,
             generation: state.generation,
-            paused: false,
-            tick_ms: state.tick_ms,
+            observer: ObserverState::new(state.tick_ms),
             energy: 0.0,
             cohesion: 0.0,
             chaos: 0.0,
@@ -1318,9 +1251,6 @@ impl App {
             matrix_pressure: 0.0,
             environment: state.environment,
             events: recent_events(state.events),
-            camera_x: 0.0,
-            camera_y: 0.0,
-            camera_zoom: 1.0,
             save_protection: None,
         }))
     }
@@ -1343,7 +1273,7 @@ impl App {
             seed: self.seed,
             age: self.age,
             generation: self.generation,
-            tick_ms: self.tick_ms,
+            tick_ms: self.observer.tick_ms(),
             environment: self.environment,
             events: self.events.iter().cloned().collect(),
         };

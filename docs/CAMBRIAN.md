@@ -26,3 +26,7 @@ Linux and Windows both stopped in Clippy before tests: it denied two identical a
 8. Observatory: enhanced Rust/Ratatui interface, inspection and accessibility.
 9. Multiverse: headless replicated experiments, sweeps and machine-readable metrics.
 10. Ascension: cross-platform release certification; no release without checked binaries, checksums, notes and memorial parity.
+
+### Foundation closure candidate
+
+The follow-up separates observer controls from World/App coordination, bounds persisted note tails, adds pre-/post-step numeric recovery tests, and runs a real Linux terminal smoke test in CI. See [the module and dependency audit](FOUNDATION.md). Keep the result marked in progress until the exact candidate passes Linux and Windows. Chronicle is next: versioned archives and transaction/replay evidence, not a rebrand or release.
