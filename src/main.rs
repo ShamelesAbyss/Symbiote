@@ -6,6 +6,7 @@ mod ecology;
 mod field;
 mod life;
 mod memory;
+mod observer;
 mod particle;
 mod pattern;
 mod persistence;
@@ -53,29 +54,29 @@ fn run_observatory() -> Result<()> {
             match event::read()? {
                 Event::Key(key) => match key.code {
                     KeyCode::Char('q') => break,
-                    KeyCode::Char(' ') => app.paused = !app.paused,
+                    KeyCode::Char(' ') => app.observer.toggle_pause(),
                     KeyCode::Char('r') => app.reset_particles(),
                     KeyCode::Char('n') => app.randomize_world(),
-                    KeyCode::Char('+') | KeyCode::Char('=') => app.speed_up(),
-                    KeyCode::Char('-') => app.slow_down(),
-                    KeyCode::Left => app.pan_left(),
-                    KeyCode::Right => app.pan_right(),
-                    KeyCode::Up => app.pan_up(),
-                    KeyCode::Down => app.pan_down(),
-                    KeyCode::Char('0') => app.reset_camera(),
+                    KeyCode::Char('+') | KeyCode::Char('=') => app.observer.speed_up(),
+                    KeyCode::Char('-') => app.observer.slow_down(),
+                    KeyCode::Left => app.observer.pan_left(),
+                    KeyCode::Right => app.observer.pan_right(),
+                    KeyCode::Up => app.observer.pan_up(),
+                    KeyCode::Down => app.observer.pan_down(),
+                    KeyCode::Char('0') => app.observer.reset_camera(),
                     _ => {}
                 },
                 Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollUp => app.zoom_in(),
-                    MouseEventKind::ScrollDown => app.zoom_out(),
+                    MouseEventKind::ScrollUp => app.observer.zoom_in(),
+                    MouseEventKind::ScrollDown => app.observer.zoom_out(),
                     _ => {}
                 },
                 _ => {}
             }
         }
 
-        if last_tick.elapsed() >= Duration::from_millis(app.tick_ms) {
-            if !app.paused {
+        if last_tick.elapsed() >= Duration::from_millis(app.observer.tick_ms()) {
+            if !app.observer.paused() {
                 app.step();
             }
 
