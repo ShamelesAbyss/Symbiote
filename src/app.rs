@@ -1,6 +1,7 @@
 use crate::observer::ObserverState;
 use crate::{
     automata::CellularAutomata,
+    cathedral_lineage::CathedralLineage,
     cluster::{ClusterEvents, ClusterTracker},
     colony_history::{ColonyHistory, ColonyId, ColonyObservation, SpeciesTransition},
     density::DensitySnapshot,
@@ -9,7 +10,7 @@ use crate::{
     life::AxiomLattice,
     lineage::{EntityId, LineageLedger},
     memory::MemoryBank,
-    morphology::{Morphology, MorphologyInput, MorphologyRole},
+    morphology::{BudCandidate, CathedralInput, Morphology, MorphologyInput, MorphologyRole},
     particle::{Genome, Particle, RareTrait, Tribe},
     pattern::{PatternKind, PatternMotion, PatternSignature},
     sim::{
@@ -238,6 +239,41 @@ fn deserialize_symbiosis<'de, D: serde::Deserializer<'de>>(
     SymbiosisState::deserialize(deserializer).map(Some)
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CathedralState {
+    enabled: bool,
+    last_observed: Option<u64>,
+    bodies: Vec<crate::morphology::CathedralBody>,
+    ledger: CathedralLineage,
+    last_bud: Option<CathedralBud>,
+}
+
+impl CathedralState {
+    fn new() -> Self {
+        Self {
+            enabled: true,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CathedralBud {
+    tick: u64,
+    parent: EntityId,
+    child: EntityId,
+    energy_debit: f32,
+    energy_inherited: f32,
+}
+
+fn deserialize_cathedral<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<CathedralState>, D::Error> {
+    CathedralState::deserialize(deserializer).map(Some)
+}
+
 #[derive(Serialize, Deserialize)]
 struct EcosystemState {
     particles: Vec<Particle>,
@@ -275,6 +311,12 @@ struct EcosystemState {
         deserialize_with = "deserialize_symbiosis"
     )]
     symbiosis: Option<SymbiosisState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_cathedral"
+    )]
+    cathedral: Option<CathedralState>,
 }
 
 impl crate::chronicle_schema::ArchiveState for EcosystemState {
@@ -284,6 +326,10 @@ impl crate::chronicle_schema::ArchiveState for EcosystemState {
 
     fn has_symbiosis(&self) -> bool {
         self.symbiosis.is_some()
+    }
+
+    fn has_cathedral(&self) -> bool {
+        self.cathedral.is_some()
     }
 }
 
@@ -373,6 +419,7 @@ pub struct App {
     colony_history: ColonyHistory,
     morphology: Option<MorphologyState>,
     symbiosis: Option<SymbiosisState>,
+    cathedral: Option<CathedralState>,
     pub seed: u64,
     pub age: u64,
     pub generation: u64,
@@ -464,6 +511,8 @@ impl App {
             dropped_colony_events: u64,
             #[serde(skip_serializing_if = "Option::is_none")]
             symbiosis: Option<SymbiosisReport<'a>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cathedral: Option<&'a CathedralState>,
         }
         let report = Report {
             seed: self.seed,
@@ -473,6 +522,7 @@ impl App {
             dropped_entity_events: self.lineage.dropped_events(),
             retained_colony_events: self.colony_history.events(),
             dropped_colony_events: self.colony_history.dropped_events(),
+            cathedral: self.cathedral.as_ref(),
             symbiosis: self.symbiosis.as_ref().map(|s| SymbiosisReport {
                 enabled: s.enabled,
                 scope: "latest modeled post-physics turn; not whole-world conservation; signal units separate",
@@ -510,6 +560,7 @@ impl App {
             colony_history: ColonyHistory::default(),
             morphology: None,
             symbiosis: None,
+            cathedral: None,
             seed,
             age: 0,
             generation: 0,
@@ -750,6 +801,178 @@ impl App {
             "Symbiosis model ledger must balance"
         );
         state.last = Some(turn);
+    }
+
+    pub fn cathedral_enabled(&self) -> bool {
+        self.cathedral.as_ref().is_some_and(|c| c.enabled)
+    }
+
+    pub fn cathedral_running(&self) -> bool {
+        self.cathedral_enabled() && self.morphology_enabled()
+    }
+
+    pub fn toggle_cathedral(&mut self) {
+        self.set_cathedral_enabled(!self.cathedral_enabled());
+    }
+
+    pub fn set_cathedral_enabled(&mut self, enabled: bool) {
+        if !enabled {
+            if let Some(cathedral) = &mut self.cathedral {
+                cathedral.enabled = false;
+            }
+        } else if self.morphology_enabled() {
+            if let Some(cathedral) = &mut self.cathedral {
+                cathedral.enabled = true;
+            } else {
+                self.cathedral = Some(CathedralState::new());
+            }
+        } else {
+            self.push_event("Cathedral needs physical Morphogenesis bonds; press m first");
+        }
+    }
+
+    pub fn cathedral_body_count(&self) -> usize {
+        self.cathedral.as_ref().map_or(0, |c| c.bodies.len())
+    }
+
+    fn cathedral_inputs(&self) -> Vec<CathedralInput> {
+        self.particles
+            .iter()
+            .filter_map(|p| {
+                Some(CathedralInput {
+                    id: p.entity_id?,
+                    species: symbiosis_guild(p),
+                    x: p.x,
+                    y: p.y,
+                    vx: p.vx,
+                    vy: p.vy,
+                    energy: p.energy,
+                })
+            })
+            .collect()
+    }
+
+    fn step_cathedral(&mut self) {
+        if !self.cathedral_running() {
+            return;
+        }
+        // Few transactional, fully debited buds; normal reproduction is independent.
+        if self.age >= 64 && self.age % 64 == 0 && self.particles.len() < MAX_PARTICLES {
+            let inputs = self.cathedral_inputs();
+            let candidates = self
+                .morphology
+                .as_ref()
+                .unwrap()
+                .graph
+                .bud_candidates(&inputs);
+            match candidates {
+                Ok(candidates) => {
+                    let mut committed = 0;
+                    for candidate in candidates {
+                        if committed >= 2 {
+                            break;
+                        }
+                        if let Some(bud) = self.try_cathedral_bud(candidate) {
+                            self.cathedral.as_mut().unwrap().last_bud = Some(bud);
+                            committed += 1;
+                        }
+                    }
+                    if committed > 0 {
+                        self.push_event(&format!("Cathedral connected buds: {committed}"));
+                    }
+                }
+                Err(error) => {
+                    self.push_event(&format!("Cathedral bud survey unavailable: {error}"))
+                }
+            }
+        }
+        let inputs = self.cathedral_inputs();
+        let bodies = self
+            .morphology
+            .as_ref()
+            .unwrap()
+            .graph
+            .observe_bodies(&inputs);
+        let cathedral = self.cathedral.as_mut().unwrap();
+        match bodies {
+            Ok(bodies) => {
+                let memberships: Vec<_> = bodies.iter().map(|b| b.members.clone()).collect();
+                match cathedral.ledger.observe(self.age, &memberships) {
+                    Ok(()) => {
+                        cathedral.last_observed = Some(self.age);
+                        cathedral.bodies = bodies;
+                    }
+                    Err(error) => {
+                        cathedral.enabled = false;
+                        self.push_event(&format!("Cathedral observation paused: {error:?}"));
+                    }
+                }
+            }
+            Err(error) => {
+                cathedral.enabled = false;
+                self.push_event(&format!("Cathedral observation paused: {error}"));
+            }
+        }
+    }
+
+    fn try_cathedral_bud(&mut self, bud: BudCandidate) -> Option<CathedralBud> {
+        if self.particles.len() >= MAX_PARTICLES
+            || !(-1.2..=1.2).contains(&bud.x)
+            || !(-1.2..=1.2).contains(&bud.y)
+            || !(0.0..=24.0).contains(&bud.energy_cost)
+            || !(0.0..=bud.energy_cost).contains(&bud.offspring_energy)
+            || bud.offspring_energy == 0.0
+        {
+            return None;
+        }
+        let index = self
+            .particles
+            .iter()
+            .position(|p| p.entity_id == Some(bud.parent))?;
+        let parent = self.particles[index];
+        let remaining = parent.energy - bud.energy_cost;
+        if !(45.0..=160.0).contains(&remaining)
+            || !(0.0..=160.0).contains(&parent.energy)
+            || parent.health < 35.0
+            || self
+                .particles
+                .iter()
+                .any(|p| dist(p.x, p.y, bud.x, bud.y) < 0.025)
+        {
+            return None;
+        }
+        let paid = parent.energy - remaining;
+        if bud.offspring_energy > paid {
+            return None;
+        }
+        let mut trial_lineage = self.lineage.clone();
+        let id = trial_lineage.birth(self.age, Some(bud.parent)).ok()?;
+        let morph = self.morphology.as_mut().filter(|m| m.enabled)?;
+        let seed = self.seed ^ self.age.rotate_left(17) ^ id.get();
+        let mut trial_graph = morph.graph.clone();
+        if !trial_graph.link_bud(bud.parent, id, seed) {
+            return None;
+        }
+
+        let mut child = child_from(parent, seed);
+        child.entity_id = Some(id);
+        child.cluster_id = None;
+        child.x = bud.x;
+        child.y = bud.y;
+        child.energy = bud.offspring_energy;
+        morph.graph = trial_graph;
+        self.lineage = trial_lineage;
+        self.particles[index].energy = remaining;
+        self.particles.push(child);
+        self.species_bank.record_birth(parent.species_id);
+        self.memory.total_reproductions = self.memory.total_reproductions.saturating_add(1);
+        Some(CathedralBud {
+            tick: self.age,
+            parent: bud.parent,
+            child: id,
+            energy_debit: paid,
+            energy_inherited: child.energy,
+        })
     }
 
     pub fn step(&mut self) {
@@ -1020,10 +1243,10 @@ impl App {
             ));
         }
 
+        self.step_cathedral();
         self.measure();
         self.measure_matrix();
         self.update_memory();
-
         if self.age % 1800 == 0 {
             self.save_all();
         }
@@ -1664,6 +1887,7 @@ impl App {
             graph: Morphology::default(),
         });
         self.symbiosis = self.symbiosis_enabled().then(SymbiosisState::new);
+        self.cathedral = self.cathedral_running().then(CathedralState::new);
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age);
 
         self.particles.clear();
@@ -1875,7 +2099,7 @@ impl App {
         };
         state.validate()?;
         anyhow::ensure!(
-            state.morphology.is_none() && state.symbiosis.is_none(),
+            state.morphology.is_none() && state.symbiosis.is_none() && state.cathedral.is_none(),
             "unexpected experimental layer in legacy archive"
         );
         Self::validate_lineage(&state)?;
@@ -1928,6 +2152,9 @@ impl App {
                 last.validate(state.age)?;
             }
         }
+        if let Some(cathedral) = &state.cathedral {
+            Self::validate_cathedral(&state, cathedral)?;
+        }
         if let Some(history) = &state.colony_history {
             history.validate_snapshot()?;
             anyhow::ensure!(
@@ -1939,6 +2166,105 @@ impl App {
             );
         }
         Ok(state)
+    }
+
+    fn validate_cathedral(
+        state: &EcosystemState,
+        cathedral: &CathedralState,
+    ) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        ensure!(
+            cathedral.ledger.is_valid() && cathedral.ledger.last_tick() == cathedral.last_observed,
+            "invalid Cathedral ancestry"
+        );
+        let morph = state
+            .morphology
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("Cathedral requires a Morphogenesis graph"))?;
+        let mut observed = BTreeSet::new();
+        for body in &cathedral.bodies {
+            body.validate_snapshot()
+                .map_err(|error| anyhow::anyhow!("invalid Cathedral phenotype: {error}"))?;
+            ensure!(
+                body.members.iter().all(|id| observed.insert(*id)),
+                "duplicate Cathedral member"
+            );
+        }
+        ensure!(
+            observed.len() <= MAX_PARTICLES,
+            "Cathedral roster exceeds population bound"
+        );
+        let catalog_memberships: BTreeSet<_> = cathedral
+            .bodies
+            .iter()
+            .map(|b| b.members.as_slice())
+            .collect();
+        let ancestry_memberships: BTreeSet<_> = cathedral
+            .ledger
+            .bodies()
+            .iter()
+            .map(|b| b.members.as_slice())
+            .collect();
+        ensure!(
+            catalog_memberships == ancestry_memberships,
+            "Cathedral phenotype/ancestry topology mismatch"
+        );
+        if let Some(tick) = cathedral.last_observed {
+            ensure!(
+                tick <= state.age
+                    && cathedral
+                        .ledger
+                        .events()
+                        .back()
+                        .is_none_or(|event| event.tick <= tick),
+                "Cathedral observation beyond saved tick"
+            );
+            if tick == state.age {
+                let inputs: Vec<_> = state
+                    .particles
+                    .iter()
+                    .filter_map(|p| {
+                        Some(CathedralInput {
+                            id: p.entity_id?,
+                            species: symbiosis_guild(p),
+                            x: p.x,
+                            y: p.y,
+                            vx: p.vx,
+                            vy: p.vy,
+                            energy: p.energy,
+                        })
+                    })
+                    .collect();
+                let physical = morph
+                    .graph
+                    .observe_bodies(&inputs)
+                    .map_err(|error| anyhow::anyhow!("invalid Cathedral graph: {error}"))?;
+                let physical_memberships: BTreeSet<_> =
+                    physical.iter().map(|b| b.members.as_slice()).collect();
+                ensure!(
+                    catalog_memberships == physical_memberships,
+                    "Cathedral record differs from physical graph"
+                );
+            }
+        } else {
+            ensure!(
+                cathedral.bodies.is_empty() && cathedral.ledger.events().is_empty(),
+                "Cathedral history has no observation tick"
+            );
+        }
+        if let Some(bud) = cathedral.last_bud {
+            ensure!(
+                bud.tick > 0
+                    && bud.tick <= state.age
+                    && bud.parent.get() != 0
+                    && bud.child > bud.parent
+                    && (0.0..=24.0).contains(&bud.energy_debit)
+                    && (0.0..=bud.energy_debit).contains(&bud.energy_inherited)
+                    && bud.energy_inherited > 0.0,
+                "invalid Cathedral bud record"
+            );
+        }
+        Ok(())
     }
 
     fn validate_lineage(state: &EcosystemState) -> anyhow::Result<()> {
@@ -2021,6 +2347,7 @@ impl App {
             colony_history: state.colony_history.unwrap_or_default(),
             morphology: state.morphology,
             symbiosis: state.symbiosis,
+            cathedral: state.cathedral,
             seed: state.seed,
             age: state.age,
             generation: state.generation,
@@ -2068,6 +2395,7 @@ impl App {
             colony_history: Some(self.colony_history.clone()),
             morphology: self.morphology.clone(),
             symbiosis: self.symbiosis.clone(),
+            cathedral: self.cathedral.clone(),
         }
     }
 
@@ -2746,6 +3074,139 @@ mod chronicle_tests {
     }
 
     #[test]
+    fn cathedral_bud_is_linked_paid_transactional_and_archivable() {
+        let mut world = App::benchmark_world(5843, 4);
+        world.set_morphology_enabled(true);
+        world.age = 64;
+        for (index, p) in world.particles.iter_mut().enumerate() {
+            p.x = index as f32 * 0.051;
+            p.y = 0.0;
+            p.vx = 0.0;
+            p.vy = 0.0;
+            p.health = 90.0;
+            p.energy = 112.0;
+        }
+        let graph_inputs: Vec<_> = world
+            .particles
+            .iter()
+            .map(|p| MorphologyInput {
+                id: p.entity_id.unwrap(),
+                x: p.x,
+                y: p.y,
+                energy: p.energy,
+            })
+            .collect();
+        let graph = &mut world.morphology.as_mut().unwrap().graph;
+        graph.advance(&graph_inputs).unwrap();
+        let mut serialized = serde_json::to_value(&*graph).unwrap();
+        for (row, role) in serialized["nodes"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .zip(["Tip", "Conduit", "Membrane", "Membrane"])
+        {
+            row["program"]["role"] = role.into();
+            row["program"]["branch_budget"] = 6.into();
+        }
+        serialized["bonds"] = serde_json::Value::Array(
+            graph_inputs
+                .windows(2)
+                .map(|pair| {
+                    serde_json::json!({ "a": pair[0].id, "b": pair[1].id,
+                "rest_length": 0.06, "integrity": 0.9, "kind": "Structural" })
+                })
+                .collect(),
+        );
+        *graph = serde_json::from_value(serialized).unwrap();
+        graph.retain_living(&graph_inputs.iter().map(|p| p.id).collect::<Vec<_>>());
+        graph.validate_snapshot().unwrap();
+        let v3 = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let old = App::open_archive_bytes(&v3).unwrap();
+        assert!(!old.cathedral_enabled());
+        assert_eq!(
+            crate::chronicle_schema::encode(&old.snapshot()).unwrap(),
+            v3
+        );
+
+        let candidates = world
+            .morphology
+            .as_ref()
+            .unwrap()
+            .graph
+            .bud_candidates(&world.cathedral_inputs())
+            .unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].parent, world.particles[0].entity_id.unwrap());
+        world.toggle_cathedral();
+        let before: f64 = world.particles.iter().map(|p| f64::from(p.energy)).sum();
+        world.step_cathedral();
+        let c = world.cathedral.as_ref().unwrap();
+        let bud = c.last_bud.expect("bonded tip must give one paid live bud");
+        assert_eq!(c.last_observed, Some(64));
+        assert_eq!(c.ledger.bodies().len(), 1);
+        assert!(c.bodies[0].members.contains(&bud.child));
+        assert!(world
+            .morphology_bonds()
+            .iter()
+            .any(|b| { [b.a, b.b].contains(&bud.child) && [b.a, b.b].contains(&bud.parent) }));
+        let after: f64 = world.particles.iter().map(|p| f64::from(p.energy)).sum();
+        assert!((before - after - f64::from(bud.energy_debit - bud.energy_inherited)).abs() < 1e-8);
+        assert!(after < before);
+        // Include all three overlays so the downgrade to v4 has an otherwise valid v4 payload.
+        world.set_symbiosis_enabled(true);
+        let archive = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let mut restored = App::open_archive_bytes(&archive).unwrap();
+        assert!(restored.cathedral_running());
+        for _ in 0..12 {
+            world.step();
+            restored.step();
+        }
+        assert_same_archive(
+            &crate::chronicle_schema::encode(&world.snapshot()).unwrap(),
+            &crate::chronicle_schema::encode(&restored.snapshot()).unwrap(),
+        );
+        let mut wrong: serde_json::Value = serde_json::from_slice(&archive).unwrap();
+        assert_eq!(wrong["version"], 5);
+        for version in [2, 3, 4] {
+            wrong["version"] = version.into();
+            assert!(App::verify_archive(&serde_json::to_vec(&wrong).unwrap()).is_err());
+        }
+        wrong["version"] = 5.into();
+        wrong["state"].as_object_mut().unwrap().remove("morphology");
+        assert!(App::verify_archive(&serde_json::to_vec(&wrong).unwrap()).is_err());
+        restored.set_morphology_enabled(false);
+        let last = restored.cathedral.as_ref().unwrap().last_observed;
+        restored.step();
+        assert!(!restored.cathedral_running());
+        assert_eq!(restored.cathedral.as_ref().unwrap().last_observed, last);
+        assert!(App::verify_archive(
+            &crate::chronicle_schema::encode(&restored.snapshot()).unwrap()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn cathedral_rejected_bud_leaves_energy_graph_and_lineage_untouched() {
+        let mut world = App::benchmark_world(100, 2);
+        world.set_morphology_enabled(true);
+        world.toggle_cathedral();
+        world.particles[0].energy = 100.0;
+        let before = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let invalid = BudCandidate {
+            parent: world.particles[0].entity_id.unwrap(),
+            x: 0.0,
+            y: 0.0,
+            energy_cost: 18.0,
+            offspring_energy: 12.0,
+        };
+        assert!(world.try_cathedral_bud(invalid).is_none());
+        assert_same_archive(
+            &before,
+            &crate::chronicle_schema::encode(&world.snapshot()).unwrap(),
+        );
+    }
+
+    #[test]
     fn actual_reproduction_and_selection_update_the_saved_roster() {
         use crate::lineage::LineageEventKind;
         let mut world = deterministic_fixture(433);
@@ -2901,5 +3362,35 @@ mod symbiosis_runtime_tests {
                 crate::chronicle_schema::encode(&restored.snapshot()).unwrap()
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod cathedral_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn active_cathedral_publishes_a_body_catalog_and_replays_after_mature_census() {
+        let mut world = App::benchmark_world(5701, 144);
+        world.set_morphology_enabled(true);
+        world.toggle_cathedral();
+        let mut observed_bodies = false;
+        for _ in 0..520 {
+            world.step();
+            assert!(world.cathedral_running());
+            observed_bodies |= world.cathedral_body_count() != 0;
+        }
+        assert!(observed_bodies);
+        let snapshot = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let mut restored = App::open_archive_bytes(&snapshot).unwrap();
+        assert!(restored.cathedral_running());
+        for _ in 0..24 {
+            world.step();
+            restored.step();
+        }
+        assert_eq!(
+            world.benchmark_fingerprint().unwrap(),
+            restored.benchmark_fingerprint().unwrap()
+        );
     }
 }

@@ -2,6 +2,7 @@ mod app;
 mod archive_cli;
 mod archive_store;
 mod automata;
+mod cathedral_lineage;
 mod chronicle_schema;
 mod cluster;
 mod colony_history;
@@ -88,6 +89,10 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
                         }
                         KeyCode::Char('s') if key.kind == KeyEventKind::Press => {
                             app.set_symbiosis_enabled(!app.symbiosis_enabled());
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('c') if key.kind == KeyEventKind::Press => {
+                            app.toggle_cathedral();
                             pace.invalidate();
                         }
                         KeyCode::Char('r') => app.reset_particles(),

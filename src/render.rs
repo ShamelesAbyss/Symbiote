@@ -2185,6 +2185,15 @@ fn render_metrics(f: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
+    let cathedral = if app.cathedral_running() {
+        format!(" c ON B{}", app.cathedral_body_count())
+    } else if app.cathedral_enabled() {
+        " c paused (m off)".to_owned()
+    } else if app.morphology_enabled() {
+        " c cathedral OFF".to_owned()
+    } else {
+        " c needs m".to_owned()
+    };
     let symbiosis = if app.symbiosis_enabled() {
         app.symbiosis_turn().map_or_else(
             || " s ON | waiting for tick".to_owned(),
@@ -2215,6 +2224,7 @@ fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
                 .bg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(cathedral, Style::default().fg(if app.cathedral_running() { Color::LightYellow } else { Color::DarkGray })),
         Span::styled(symbiosis, Style::default().fg(if app.symbiosis_enabled() { Color::LightCyan } else { Color::DarkGray })),
         Span::styled(
             morphology,

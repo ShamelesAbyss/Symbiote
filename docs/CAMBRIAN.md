@@ -79,7 +79,7 @@ Initial Windows CI passed 65 of 66 tests; the failed assertion used a Linux-only
 
 Morphogenesis passed Linux and Windows at `2b1f36b`: 66 tests each, optimized binaries, Linux terminal smoke, and exact same-run default world parity against Velocity on both systems. Windows and Linux each matched the Velocity binary on their own platform, not each other. Merged as `9ad2192983c3bc779c186b2997ff2947bd8064fd`. No release.
 
-## V · Symbiosis (in progress)
+## V · Symbiosis (complete)
 
 Start from the verified Morphogenesis merge. Acceptance requires real local relationships with distinct costs and benefits, a finite resource field and chemical signaling, and ledger equations whose units and scope are explicit. Use reproducible fixtures for cooperative and asymmetric interactions before drawing conclusions about mature ecosystems. When never enabled, the new layer must not change pre-existing worlds or archive bytes. No release.
 
@@ -97,3 +97,20 @@ A v4 replay test uncovered a one-ULP input rounding difference: archived nutrien
 Press `s` to start or pause the experiment independently of Morphogenesis. Ecological guilds differ in baseline nutrient demand and sensitivity to the diffused chemical field; the signal is a non-energy tracer of recycling, not an unmetered energy source. The footer shows latest uptake and selected relationship counts. `archive history [NAME]` includes the last accounted turn with distinct nutrient, signal, and particle energy ledgers; it does not claim to store every historical Symbiosis event. A saved or paused experiment uses v4; worlds that have not enabled it still use their original v2/v3 format.
 
 Local Linux: 78 tests, including six relationship fixtures and three field fixtures, exact active v4 replay, and two 520-tick runs with the body graph disabled vs. enabled that passed the balance checks and retained valid archives. These tests establish the mechanisms and limited accounting, not long-term coexistence or ecosystem stability. No release. Exact Windows/Linux CI and disabled-path parity are merge gates.
+
+
+Exact Windows and Linux push/PR CI passed at `2d0ef73` with 78 tests, same-host default state parity, optimized builds, and real-opt-in Linux terminal smoke. Merged as `814fed6a49ee3ae6dcc4d39ce081f40e3d5039e6`. No release.
+
+## VI · Cathedral Life (in progress)
+
+Track actually connected bodies independently of the legacy colony names. Distinguish body ancestry inferred from surviving memberships, direct cell lineage, and measured morphology: none requires inventing a species name. An enabled bud must be paid for, inserted through the real engine, and connected, not merely drawn. Report differentiated architecture and movement using reproducible metrics; a bonded bud is a new cell, not a separate organism until an independent component is observed.
+
+### Cathedral Life closure candidate
+
+Enable Morphogenesis with `m`, then press `c`. Connected bodies are measured directly from live bonds for branching, cycles, membrane cycles, segment and articulation chain length, cell specialization, species/guild composition, centroid drift, mean cell speed and reserve. These metrics distinguish a slowly moving body from one whose cells are merely moving in canceling directions. Body IDs follow maximum surviving membership; split/fusion evidence requires at least two surviving shared cells and 25% of each endpoint. Observations have a bounded history and expose dropped entries.
+
+A stocked body with a conduit and an intact frontier tip can propose growth beyond its last joint when space is free. The actual App commits at most two linked buds per survey, after a trial graph attachment and native ancestry record succeed. The tested cost is 18 parent energy, 12 inherited, 6 lost; failed proposals do not change energy, graph, or lineage. Fixtures show a graph rupture can leave two components eligible to grow. A newly attached bud remains part of the parent component until disconnection is observed; this is not proof of separate organism reproduction, a particular named species, or stable evolutionary emergence.
+
+`archive history [NAME]` reports real body measurements, the observed ancestry ledger, and the latest paid bud. Cathedral requires morphology but does not require Symbiosis. States with Cathedral use v5 and fail closed in older loaders; untouched versions retain their existing encodings. No release.
+
+Local Linux verification uses a deliberately constructed viable connected graph for the actual paid bud, validates rejection of downgrades, and compares exact v5 bytes immediately and after simulation. A separate seeded 520-tick world observed bonded bodies and reproduced its continuation after a mature census. These are reproducible tests, not population-level emergence rates. Exact Windows/Linux CI remains the merge gate.
