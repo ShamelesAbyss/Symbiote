@@ -69,7 +69,7 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
     render_species(f, side[2], app);
     render_events(f, side[3], app);
     render_metrics(f, root[2], app);
-    render_footer(f, root[3]);
+    render_footer(f, root[3], app);
 }
 
 fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
@@ -204,6 +204,8 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
         }
     }
 
+    draw_morphology_bonds(&mut cells, app, width, height);
+
     for particle in &app.particles {
         // --- ROOT VISUAL PRIORITY GUARD ---
         let px = particle.x as isize;
@@ -305,6 +307,13 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
                 spans.push(Span::styled("·", Style::default().fg(Color::DarkGray)));
             } else if cell.membrane {
                 spans.push(Span::styled("○", Style::default().fg(Color::Gray)));
+            } else if let Some(strained) = cell.bond.filter(|_| cell.count == 0) {
+                let (glyph, color) = if strained {
+                    ("╍", Color::Yellow)
+                } else {
+                    ("·", Color::LightMagenta)
+                };
+                spans.push(Span::styled(glyph, Style::default().fg(color)));
             } else if cell.count == 0 && cell.zone.is_some() {
                 let (glyph, color) = cell.zone.unwrap();
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
@@ -464,6 +473,121 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App) {
             .wrap(Wrap { trim: false }),
         area,
     );
+}
+
+type Point = (f32, f32);
+type CameraBounds = (f32, f32, f32, f32);
+
+fn draw_morphology_bonds(cells: &mut [Vec<Cell>], app: &App, width: usize, height: usize) {
+    const MAX_EDGES: usize = 4_096;
+    const MAX_SAMPLES: usize = 8_192;
+    const MAX_SEGMENT_STEPS: usize = 48;
+    let bonds = app.morphology_bonds();
+    if bonds.is_empty() || width == 0 || height == 0 {
+        return;
+    }
+    let positions: std::collections::BTreeMap<_, _> = app
+        .particles
+        .iter()
+        .filter_map(|p| p.entity_id.map(|id| (id, (p.x, p.y))))
+        .collect();
+    let bounds = app.observer.bounds();
+    let mut remaining = MAX_SAMPLES;
+    for bond in bonds.iter().take(MAX_EDGES) {
+        let (Some(&a), Some(&b)) = (positions.get(&bond.a), positions.get(&bond.b)) else {
+            continue;
+        };
+        let strained =
+            (b.0 - a.0).hypot(b.1 - a.1) > bond.rest_length * 1.25 || bond.integrity < 0.65;
+        let Some((a, b)) = clip_bond(a, b, bounds) else {
+            continue;
+        };
+        let ax = (a.0 - bounds.0) / (bounds.1 - bounds.0) * (width - 1) as f32;
+        let ay = (a.1 - bounds.2) / (bounds.3 - bounds.2) * (height - 1) as f32;
+        let bx = (b.0 - bounds.0) / (bounds.1 - bounds.0) * (width - 1) as f32;
+        let by = (b.1 - bounds.2) / (bounds.3 - bounds.2) * (height - 1) as f32;
+        let steps =
+            ((bx - ax).abs().max((by - ay).abs()).ceil() as usize).clamp(1, MAX_SEGMENT_STEPS);
+        for step in 0..=steps {
+            if remaining == 0 {
+                return;
+            }
+            remaining -= 1;
+            let t = step as f32 / steps as f32;
+            let x = ((ax + (bx - ax) * t).round() as usize).min(width - 1);
+            let y = ((ay + (by - ay) * t).round() as usize).min(height - 1);
+            if camera_sample_substrate(app, x, y, width, height) != CellKind::Root {
+                let pixel = &mut cells[y][x].bond;
+                *pixel = Some(pixel.unwrap_or(false) || strained);
+            }
+        }
+    }
+}
+
+/// Liang–Barsky clipping in world coordinates keeps crossing edges visible
+/// even if neither endpoint falls inside the current zoomed viewport.
+fn clip_bond(a: Point, b: Point, bounds: CameraBounds) -> Option<(Point, Point)> {
+    if ![a.0, a.1, b.0, b.1].into_iter().all(f32::is_finite) {
+        return None;
+    }
+    let dx = b.0 - a.0;
+    let dy = b.1 - a.1;
+    if !dx.is_finite() || !dy.is_finite() {
+        return None;
+    }
+    let mut first = 0.0_f32;
+    let mut last = 1.0_f32;
+    for (p, q) in [
+        (-dx, a.0 - bounds.0),
+        (dx, bounds.1 - a.0),
+        (-dy, a.1 - bounds.2),
+        (dy, bounds.3 - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let t = q / p;
+        if p < 0.0 {
+            first = first.max(t);
+        } else {
+            last = last.min(t);
+        }
+        if first > last {
+            return None;
+        }
+    }
+    Some((
+        (a.0 + first * dx, a.1 + first * dy),
+        (a.0 + last * dx, a.1 + last * dy),
+    ))
+}
+
+#[cfg(test)]
+mod morphology_projection_tests {
+    use super::clip_bond;
+
+    #[test]
+    fn clips_crossing_edges_with_both_endpoints_outside() {
+        let camera = (-1.0, 1.0, -1.0, 1.0);
+        assert_eq!(
+            clip_bond((-2.0, 0.0), (2.0, 0.0), camera),
+            Some(((-1.0, 0.0), (1.0, 0.0)))
+        );
+        assert_eq!(
+            clip_bond((0.0, 2.0), (0.0, -2.0), camera),
+            Some(((0.0, 1.0), (0.0, -1.0)))
+        );
+    }
+
+    #[test]
+    fn rejects_offscreen_and_nonfinite_edges() {
+        let camera = (-1.0, 1.0, -1.0, 1.0);
+        assert!(clip_bond((-2.0, 2.0), (2.0, 2.0), camera).is_none());
+        assert!(clip_bond((0.0, f32::NAN), (0.0, 0.0), camera).is_none());
+    }
 }
 
 fn camera_screen_to_world(
@@ -2060,7 +2184,13 @@ fn render_metrics(f: &mut Frame<'_>, area: Rect, app: &App) {
     );
 }
 
-fn render_footer(f: &mut Frame<'_>, area: Rect) {
+fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
+    let morphology = if app.morphology_enabled() {
+        let (bonds, cells) = app.morphology_stats();
+        morphology_status(Some((bonds, cells)))
+    } else {
+        morphology_status(None)
+    };
     let line = Line::from(vec![
         Span::styled(
             " CONTROLS ",
@@ -2070,7 +2200,15 @@ fn render_footer(f: &mut Frame<'_>, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            " space pause | arrows pan | wheel zoom | 0 reset view | r restart | n new | +/- speed | q save+quit ",
+            morphology,
+            Style::default().fg(if app.morphology_enabled() {
+                Color::LightMagenta
+            } else {
+                Color::DarkGray
+            }),
+        ),
+        Span::styled(
+            " | q save+quit | space pause | arrows pan | wheel zoom | 0 view | r restart | n new | +/- speed ",
             Style::default().fg(Color::Gray),
         ),
     ]);
@@ -2079,6 +2217,31 @@ fn render_footer(f: &mut Frame<'_>, area: Rect) {
         Paragraph::new(line).block(Block::default().borders(Borders::ALL)),
         area,
     );
+}
+
+fn morphology_status(stats: Option<(usize, usize)>) -> String {
+    match stats {
+        None => " m morphology OFF".to_owned(),
+        Some((bonds, cells)) => format!(" m ON | {bonds} bonds / {cells} diff. cells"),
+    }
+}
+
+#[cfg(test)]
+mod morphology_footer_tests {
+    use super::morphology_status;
+
+    #[test]
+    fn footer_distinguishes_disabled_from_enabled_but_empty() {
+        assert_eq!(morphology_status(None), " m morphology OFF");
+        assert_eq!(
+            morphology_status(Some((0, 0))),
+            " m ON | 0 bonds / 0 diff. cells"
+        );
+        assert_eq!(
+            morphology_status(Some((7, 13))),
+            " m ON | 7 bonds / 13 diff. cells"
+        );
+    }
 }
 
 fn metric(title: &'static str, value: u16, color: Color) -> Gauge<'static> {
@@ -2099,6 +2262,7 @@ struct Cell {
     clustered: usize,
     membrane: bool,
     trail: bool,
+    bond: Option<bool>,
     rare: bool,
     harvester: bool,
     reaper: bool,
@@ -2121,6 +2285,7 @@ impl Default for Cell {
             clustered: 0,
             membrane: false,
             trail: false,
+            bond: None,
             rare: false,
             harvester: false,
             reaper: false,

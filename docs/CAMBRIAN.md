@@ -49,10 +49,29 @@ The active world assigns stable particle IDs within each world history. Older sn
 
 Use `symbiote archive history [NAME]` for JSON history of the current or named snapshot. Seeded and named viewing sessions are non-saving. Linux local closure candidate: 42 Rust tests, Clippy, optimized build, and full terminal smoke including archive round-trip, overwrite refusal and history output. Cross-platform CI must pass before Chronicle is counted complete.
 
-## III · Velocity (in progress)
+## III · Velocity (complete)
 
 Chronicle passed Windows and Linux for `7c5a049` (42 tests), merged as `46fae0b313bc83094e6ca58ffa26700e22f7eade`. Start profiling from that CPU reference before changing production dynamics. See [Velocity benchmark](VELOCITY.md) for commands, host and results.
 
 ### Velocity closure candidate
 
-The CPU spatial grid plus independent frame/step pacing passed 48 local tests and real Linux terminal smoke. At a fixed 1,760-particle seed and 80-step workload, the paired median moved from 39.231 to 94.759 ticks/s with matching state fingerprints. The brute-force CPU reference is retained. [Method, results and caveats](VELOCITY.md). Await exact Windows/Linux CI before declaring this milestone complete.
+The CPU spatial grid plus independent frame/step pacing passed 48 local tests and real Linux terminal smoke. At a fixed 1,760-particle seed and 80-step workload, the paired median moved from 39.231 to 94.759 ticks/s with matching state fingerprints. The brute-force CPU reference is retained. [Method, results and caveats](VELOCITY.md). Exact push and PR workflows passed on Windows and Linux at `9671fe7`. Merged as `35fe44054177f7fb5e8961a3fb3b85c88d5cb644`. No release.
+
+
+## IV · Morphogenesis (in progress)
+
+A first opt-in checkpoint must make persistent bonds change simulation state, not simply assign new glyphs to existing colonies. Acceptance requires a bounded graph keyed by the living entity roster, inherited and mutable development parameters, bounded elastic response and auditable energy transport, isolation of ordinary worlds, replay after saving with morphology enabled, and a discoverable Ratatui control tested through the real launcher.
+
+A build that meets that checkpoint is not by itself proof of robust multicellularity. Subsequent work must establish distinct membrane and appendage mechanics, segmentation, functionally differentiated roles, and observed fragmentation and reproductive effects. Use fixed fixtures for mechanism tests and multiple reproducible seeds for exploratory outcomes. No claim of biological realism or global energy conservation.
+
+### Morphogenesis closure candidate
+
+Press `m` to enable the experimental body graph. The terminal draws verified bond endpoints under cell glyphs and highlights strain. Toggle it off to retain the graph while the ordinary world continues; dead nodes are pruned even while dormant. Untouched worlds retain version-2 Chronicle snapshots and their existing reference fingerprint. A world that has opted in uses version 3 to prevent older binaries from silently stripping its graph. Use `--seed U64` first if you want a disposable trial.
+
+- Bounded, persistent elastic bonds use stable living IDs. Inherited adhesion, elasticity, polarity, role and branching budget mutate with deterministic offspring seeds. Long-range bonds break under excessive strain. Measured fragmentation counts bond failure that increases connected component count, independently of colony labels.
+- Membrane cycles use stronger bonds and favor local closure. Articulation joints flex more than structural links, and excluding those joints reveals mechanical segments. Growth tips favor axial neighbors. Only bonded cells receive functional specialization: tips feed on eligible existing substrate and have a small lower reproduction threshold; membrane/scaffold cells have a higher threshold and membrane cells can trade energy for partial injury protection.
+- Conductive bonds redistribute energy within the graph, with bounded per-edge flow; damaged bonds consume energy to heal. This does not certify conservation for the full legacy world. These are computational mechanisms, not a promise of stable bodies or specific emergent species.
+
+Verification covered a real opt-in terminal launch/save/reopen, byte-identical v3 replay on a fixed fixture, enabled-state parity against the reference neighbor kernel, and three fixed 520-tick runs through reproduction and census intervals. Shape frequencies in mature worlds, opt-in throughput and Windows interactive behavior are not established. Exact Windows/Linux CI is required before merge; no release.
+
+Initial Windows CI passed 65 of 66 tests; the failed assertion used a Linux-only hash as a Windows oracle. Both runners now compile the exact Velocity baseline and candidate with the same local toolchain and compare seeded world fingerprints on that host. The cross-platform Rust test compares full version-2 bytes against an untouched twin; this does not assert bitwise replay across operating systems.
