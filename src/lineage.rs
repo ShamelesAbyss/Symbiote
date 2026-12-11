@@ -24,6 +24,7 @@ pub enum LineageEventKind {
     Mutation,
     Fragment { parent: EntityId },
     Fusion { parents: [EntityId; 2] },
+    Recombination { parents: [EntityId; 2] },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -47,7 +48,7 @@ impl std::fmt::Display for LineageError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::DeadOrUnknownEntity => "lineage entity is not living",
-            Self::DuplicateParent => "fusion requires two distinct parents",
+            Self::DuplicateParent => "biparental lineage requires two distinct parents",
             Self::LivingCapacity => "lineage living-entity limit reached",
             Self::IdExhausted => "lineage identity space exhausted",
             Self::TickReversed => "lineage ticks must not go backward",
@@ -66,6 +67,8 @@ pub struct LineageLedger {
     dropped_events: u64,
 }
 
+// A manual reset starts a new world with a fresh ledger, not ecological deaths.
+// Entity IDs are scoped to one world (including its restored snapshots).
 impl Default for LineageLedger {
     fn default() -> Self {
         Self {
@@ -132,6 +135,20 @@ impl LineageLedger {
         self.spawn(tick, LineageEventKind::Fragment { parent }, 0)
     }
 
+    /// Record an observed biparental descendant without retiring either parent.
+    pub fn recombine(
+        &mut self,
+        tick: u64,
+        parents: [EntityId; 2],
+    ) -> Result<EntityId, LineageError> {
+        if parents[0] == parents[1] {
+            return Err(LineageError::DuplicateParent);
+        }
+        self.require_alive(parents[0])?;
+        self.require_alive(parents[1])?;
+        self.spawn(tick, LineageEventKind::Recombination { parents }, 0)
+    }
+
     /// Retire both contributing organisms and allocate a new identity in one event.
     pub fn fuse(&mut self, tick: u64, parents: [EntityId; 2]) -> Result<EntityId, LineageError> {
         if parents[0] == parents[1] {
@@ -183,6 +200,15 @@ impl LineageLedger {
                 }
                 | LineageEventKind::Fragment { parent } => {
                     if parent >= event.entity || !living.contains(&parent) {
+                        return Err(invalid);
+                    }
+                }
+                LineageEventKind::Recombination { parents } => {
+                    if parents[0] == parents[1]
+                        || parents
+                            .iter()
+                            .any(|parent| *parent >= event.entity || !living.contains(parent))
+                    {
                         return Err(invalid);
                     }
                 }
@@ -301,5 +327,25 @@ mod tests {
         ledger.death(3, b).unwrap();
         ledger.living.insert(b);
         assert_eq!(ledger.validate_snapshot(), Err(LineageError::InvalidSnapshot));
+    }
+
+    #[test]
+    fn recombination_preserves_both_parents_and_validates_ancestry() {
+        let mut ledger = LineageLedger::default();
+        let a = ledger.birth(1, None).unwrap();
+        let b = ledger.birth(1, None).unwrap();
+        let c = ledger.recombine(2, [a, b]).unwrap();
+        assert_eq!(ledger.living_ids().collect::<Vec<_>>(), [a, b, c]);
+        assert_eq!(
+            ledger.events().back().unwrap().kind,
+            LineageEventKind::Recombination { parents: [a, b] }
+        );
+        ledger.validate_snapshot().unwrap();
+        ledger.death(3, a).unwrap();
+        assert_eq!(
+            ledger.recombine(4, [a, b]),
+            Err(LineageError::DeadOrUnknownEntity)
+        );
+        ledger.validate_snapshot().unwrap();
     }
 }
