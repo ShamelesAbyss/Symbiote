@@ -126,6 +126,8 @@ impl LineageLedger {
     }
 
     /// Record a detached descendant without retiring its still-living parent.
+    // The archive supports this event, but the live engine does not produce it.
+    #[cfg(test)]
     pub fn fragment(&mut self, tick: u64, parent: EntityId) -> Result<EntityId, LineageError> {
         self.require_alive(parent)?;
         self.spawn(tick, LineageEventKind::Fragment { parent }, 0)
@@ -146,6 +148,8 @@ impl LineageLedger {
     }
 
     /// Retire both contributing organisms and allocate a new identity in one event.
+    // The archive supports this event, but the live engine does not produce it.
+    #[cfg(test)]
     pub fn fuse(&mut self, tick: u64, parents: [EntityId; 2]) -> Result<EntityId, LineageError> {
         if parents[0] == parents[1] {
             return Err(LineageError::DuplicateParent);

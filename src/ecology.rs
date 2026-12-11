@@ -81,7 +81,7 @@ impl Ecology {
             Environment::Calm => 5200,
         };
 
-        if age % spawn_rate == 0 && self.zones.len() < 16 {
+        if age.is_multiple_of(spawn_rate) && self.zones.len() < 16 {
             self.spawn_zone(seed ^ age, age as usize);
         }
     }

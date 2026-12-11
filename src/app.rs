@@ -1104,7 +1104,7 @@ impl App {
             return;
         }
         // Few transactional, fully debited buds; normal reproduction is independent.
-        if self.age >= 64 && self.age % 64 == 0 && self.particles.len() < MAX_PARTICLES {
+        if self.age >= 64 && self.age.is_multiple_of(64) && self.particles.len() < MAX_PARTICLES {
             let inputs = self.cathedral_inputs();
             let candidates = self
                 .morphology
@@ -1403,7 +1403,7 @@ impl App {
 
     pub fn step(&mut self) {
         self.step_inner(None, false);
-        if self.age % 12 == 0 {
+        if self.age.is_multiple_of(12) {
             self.sample_observatory();
         }
         self.refresh_observed_entity();
@@ -1418,15 +1418,15 @@ impl App {
     fn step_inner(&mut self, particle_phase: Option<&mut std::time::Duration>, reference: bool) {
         self.pattern_field.step();
 
-        if self.age % 16 == 0 {
+        if self.age.is_multiple_of(16) {
             self.axiom_lattice.tick_b3s23();
             self.reinforce_pattern_field_from_clusters();
         }
 
-        if self.age > 0 && self.age % 360 == 0 {
+        if self.age > 0 && self.age.is_multiple_of(360) {
             let axiom = self.axiom_lattice.stats();
 
-            if self.age % 360 == 0
+            if self.age.is_multiple_of(360)
                 && !matches!(axiom.state, crate::life::AxiomPatternState::Dormant)
             {
                 self.push_event(&format!(
@@ -1440,7 +1440,7 @@ impl App {
             ));
         }
 
-        if self.age % 240 == 0 {
+        if self.age.is_multiple_of(240) {
             self.push_event(&format!(
                 "pattern field tick {} | active {} | avg {:.2} | strongest {}",
                 self.pattern_field.tick(),
@@ -1509,7 +1509,7 @@ impl App {
         if report.cells_consumed > 0 {
             self.memory.total_cells_consumed += report.cells_consumed as u64;
 
-            if report.cells_consumed >= 12 && self.age % 120 == 0 {
+            if report.cells_consumed >= 12 && self.age.is_multiple_of(120) {
                 self.push_event(&format!(
                     "harvesters consumed {} substrate cells",
                     report.cells_consumed
@@ -1526,21 +1526,21 @@ impl App {
             ));
         }
 
-        if report.harvester_particles >= 15 && self.age % 180 == 0 {
+        if report.harvester_particles >= 15 && self.age.is_multiple_of(180) {
             self.push_event(&format!(
                 "harvester pressure rising: {} bodies",
                 report.harvester_particles
             ));
         }
 
-        if report.reaper_particles > 0 && self.age % 240 == 0 {
+        if report.reaper_particles > 0 && self.age.is_multiple_of(240) {
             self.push_event(&format!(
                 "reaper pressure active: {}",
                 report.reaper_particles
             ));
         }
 
-        if self.age > 0 && self.age % 720 == 0 {
+        if self.age > 0 && self.age.is_multiple_of(720) {
             self.push_event(&self.adaptive_summary());
         }
 
@@ -1548,27 +1548,27 @@ impl App {
 
         self.ecology.tick(self.seed, self.age, self.environment);
 
-        if self.age % 72 == 0 {
+        if self.age.is_multiple_of(72) {
             self.deposit_to_substrate();
         }
 
-        if self.age % 16 == 0 {
+        if self.age.is_multiple_of(16) {
             self.substrate.tick(&self.smarticle_field);
         }
 
-        if self.memory.substrate_recovery_bias() > 0.52 && self.age % 96 == 0 {
+        if self.memory.substrate_recovery_bias() > 0.52 && self.age.is_multiple_of(96) {
             self.substrate.tick(&self.smarticle_field);
         }
 
-        if self.memory.substrate_throttle_pressure() > 0.62 && self.age % 72 == 0 {
+        if self.memory.substrate_throttle_pressure() > 0.62 && self.age.is_multiple_of(72) {
             self.thin_overgrown_substrate_pressure();
         }
 
-        if self.age >= REPRODUCTION_WARMUP_TICKS && self.age % 64 == 0 {
+        if self.age >= REPRODUCTION_WARMUP_TICKS && self.age.is_multiple_of(64) {
             self.native_reproduction();
         }
 
-        if self.age % 72 == 0 {
+        if self.age.is_multiple_of(72) {
             let before_species = self.species_bank.species.len();
             let old_colonies: BTreeMap<_, _> = self
                 .particles
@@ -1632,21 +1632,21 @@ impl App {
             self.process_cluster_events(cluster_events);
         }
 
-        if self.age % 120 == 0 && self.age < STRUCTURE_WARMUP_TICKS {
-            self.apply_migration_pressure();
-        } else if self.age % 180 == 0 {
+        if (self.age.is_multiple_of(120) && self.age < STRUCTURE_WARMUP_TICKS)
+            || self.age.is_multiple_of(180)
+        {
             self.apply_migration_pressure();
         }
 
-        if self.age >= STRUCTURE_WARMUP_TICKS && self.age % 240 == 0 {
+        if self.age >= STRUCTURE_WARMUP_TICKS && self.age.is_multiple_of(240) {
             self.reinforce_matrix_from_clusters();
         }
 
-        if self.age % 360 == 0 {
+        if self.age.is_multiple_of(360) {
             self.shift_environment();
         }
 
-        if self.age % 560 == 0 {
+        if self.age.is_multiple_of(560) {
             let base_intensity = match self.environment {
                 Environment::Calm => 0.018,
                 Environment::Bloom => 0.014,
@@ -1678,7 +1678,7 @@ impl App {
         self.measure();
         self.measure_matrix();
         self.update_memory();
-        if self.age % 1800 == 0 {
+        if self.age.is_multiple_of(1800) {
             self.save_all();
         }
     }
@@ -2202,7 +2202,7 @@ impl App {
             particle.vy -= organic_wander * particle.x.signum();
         }
 
-        if self.age % 450 == 0 {
+        if self.age.is_multiple_of(450) {
             self.push_event("organic migration pressure broadened dish paths");
         }
     }
@@ -2962,10 +2962,8 @@ impl App {
         let mut repulsion = 0.0;
         let mut tension = 0.0;
 
-        for a in 0..TRIBE_COUNT {
-            for b in 0..TRIBE_COUNT {
-                let value = self.rules[a][b];
-
+        for row in &self.rules[..TRIBE_COUNT] {
+            for &value in &row[..TRIBE_COUNT] {
                 if value >= 0.0 {
                     attraction += value;
                 } else {

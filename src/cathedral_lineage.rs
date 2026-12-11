@@ -239,7 +239,7 @@ impl CathedralLineage {
                 && self.dropped == 0;
         };
 
-        let valid_id = |id: BodyId| id.0 > 0 && id.0 < self.next_id;
+        let valid_id = |id: BodyId| id.get() > 0 && id.get() < self.next_id;
         let valid_ids = |ids: &[BodyId]| {
             (2..=MEMBER_LIMIT / 2).contains(&ids.len())
                 && ids.windows(2).all(|w| w[0] < w[1])
@@ -293,7 +293,7 @@ mod tests {
         let mut history = CathedralLineage::default();
         history.observe(1, &[cells[..2].to_vec()]).unwrap();
         let first = history.bodies()[0].id;
-        history.observe(2, &[cells.clone()]).unwrap();
+        history.observe(2, std::slice::from_ref(&cells)).unwrap();
         history.observe(2, &[cells]).unwrap();
         assert_eq!(history.bodies()[0].id, first);
         assert_eq!(history.events().len(), 1);
@@ -303,7 +303,7 @@ mod tests {
     fn split_and_fusion_follow_overlap_with_stable_tie_break() {
         let cells = entities(4);
         let mut history = CathedralLineage::default();
-        history.observe(1, &[cells.clone()]).unwrap();
+        history.observe(1, std::slice::from_ref(&cells)).unwrap();
         let root = history.bodies()[0].id;
         history
             .observe(2, &[cells[2..].to_vec(), cells[..2].to_vec()])
@@ -365,7 +365,7 @@ mod tests {
     fn rejects_ineligible_observations_without_mutating_history() {
         let cells = entities(3);
         let mut history = CathedralLineage::default();
-        history.observe(2, &[cells.clone()]).unwrap();
+        history.observe(2, std::slice::from_ref(&cells)).unwrap();
         let before = history.clone();
         assert_eq!(
             history.observe(3, &[vec![cells[0]]]),
@@ -399,7 +399,7 @@ mod tests {
         let bytes = serde_json::to_vec(&history).unwrap();
         let mut reread: CathedralLineage = serde_json::from_slice(&bytes).unwrap();
         assert!(reread.is_valid());
-        reread.observe(600, &[cells.clone()]).unwrap();
+        reread.observe(600, std::slice::from_ref(&cells)).unwrap();
         history.observe(600, &[cells]).unwrap();
         assert_eq!(reread, history);
         reread.next_id = 1;

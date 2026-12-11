@@ -45,7 +45,7 @@ impl ExperimentSpec {
         );
         ensure!(self.sample_every != 0, "sample interval must be positive");
         ensure!(
-            1 + self.steps.div_ceil(self.sample_every) <= MAX_SAMPLES,
+            self.steps.div_ceil(self.sample_every) < MAX_SAMPLES,
             "sample interval too short: limit {MAX_SAMPLES} samples including initial and final"
         );
         ensure!(

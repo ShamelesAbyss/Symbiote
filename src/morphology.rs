@@ -145,7 +145,6 @@ pub struct MorphologyStats {
 #[derive(Debug)]
 pub struct MorphologyStep {
     pub effects: Vec<MorphologyEffect>,
-    pub stats: MorphologyStats,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -816,7 +815,7 @@ impl Morphology {
             .filter(|(effect, degree)| *degree != 0 && effect.role != MorphologyRole::Scaffold)
             .count();
         self.stats = stats;
-        Ok(MorphologyStep { effects, stats })
+        Ok(MorphologyStep { effects })
     }
 }
 
@@ -900,7 +899,8 @@ fn structural_metrics(
     let segments = participants
         .into_iter()
         .enumerate()
-        .filter_map(|(index, present)| present.then(|| find(&mut segment_roots, index)))
+        .filter(|&(_, present)| present)
+        .map(|(index, _)| find(&mut segment_roots, index))
         .collect::<BTreeSet<_>>()
         .len();
     (cycles, segments)
@@ -1032,21 +1032,22 @@ mod tests {
     fn bonds_persist_and_broken_bodies_measure_fragmentation() {
         let mut graph = Morphology::default();
         let mut points = pair();
-        assert_eq!(graph.advance(&points).unwrap().stats.largest_body, 2);
+        graph.advance(&points).unwrap();
+        assert_eq!(graph.stats().largest_body, 2);
         let bytes = serde_json::to_vec(&graph).unwrap();
         let mut restored: Morphology = serde_json::from_slice(&bytes).unwrap();
         restored.validate_snapshot().unwrap();
         points[0].x += 0.008;
         let step = restored.advance(&points).unwrap();
-        assert_eq!(step.stats.bonds, 1);
+        assert_eq!(restored.stats().bonds, 1);
         assert_eq!(step.effects[0].dvx, -step.effects[1].dvx);
         assert_ne!(step.effects[0].dvx, 0.0);
         assert_eq!(step.effects[0].energy_delta, -step.effects[1].energy_delta);
-        assert!(step.stats.transferred_energy > 0.0);
+        assert!(restored.stats().transferred_energy > 0.0);
         points[0].x += 0.5;
-        let broken = restored.advance(&points).unwrap();
-        assert_eq!(broken.stats.fragmentations, 1);
-        assert_eq!(broken.stats.bonds, 0);
+        restored.advance(&points).unwrap();
+        assert_eq!(restored.stats().fragmentations, 1);
+        assert_eq!(restored.stats().bonds, 0);
     }
 
     #[test]
@@ -1076,7 +1077,7 @@ mod tests {
             .iter()
             .map(|effect| effect.energy_delta)
             .sum();
-        assert!((net + healed.stats.healing_energy).abs() < 0.000_01);
+        assert!((net + graph.stats().healing_energy).abs() < 0.000_01);
     }
 
     #[test]
@@ -1139,7 +1140,8 @@ mod tests {
         for node in &mut graph.nodes {
             node.program.role = MorphologyRole::Membrane;
         }
-        let stats = graph.advance(&points).unwrap().stats;
+        graph.advance(&points).unwrap();
+        let stats = graph.stats();
         assert_eq!(stats.bonds, 3);
         assert_eq!(stats.membrane_cycles, 1);
         assert_eq!(stats.segments, 1);
@@ -1157,7 +1159,8 @@ mod tests {
         graph.bonds.clear();
         graph.nodes[0].program.role = MorphologyRole::Tip;
         graph.nodes[1].program.role = MorphologyRole::Scaffold;
-        let stats = graph.advance(&points).unwrap().stats;
+        graph.advance(&points).unwrap();
+        let stats = graph.stats();
         assert_eq!(stats.bodies, 1);
         assert_eq!(stats.segments, 2);
         assert_eq!(graph.bonds()[0].kind, MorphologyBondKind::Articulation);
@@ -1185,8 +1188,7 @@ mod tests {
                 energy: 90.0,
             })
             .collect();
-        let mut graph = Morphology::default();
-        graph.nodes = inputs
+        let nodes = inputs
             .iter()
             .enumerate()
             .map(|(i, p)| {
@@ -1200,7 +1202,7 @@ mod tests {
                 Node { id: p.id, program }
             })
             .collect();
-        graph.bonds = links
+        let bonds = links
             .iter()
             .map(|&(a, b, kind)| MorphologyBond {
                 a: inputs[a].id,
@@ -1210,6 +1212,11 @@ mod tests {
                 kind,
             })
             .collect();
+        let mut graph = Morphology {
+            nodes,
+            bonds,
+            ..Morphology::default()
+        };
         graph.bonds.sort_by_key(|b| b.pair());
         graph.retain_living(&inputs.iter().map(|p| p.id).collect::<Vec<_>>());
         (graph, inputs)
@@ -1316,9 +1323,9 @@ mod tests {
                 energy: c.energy,
             })
             .collect();
-        let step = graph.advance(&morphology).unwrap();
+        graph.advance(&morphology).unwrap();
         let fragments = graph.observe_bodies(&p).unwrap();
-        assert_eq!(step.stats.fragmentations, 1);
+        assert_eq!(graph.stats().fragmentations, 1);
         assert_eq!(fragments.len(), 2);
         assert!(fragments.iter().all(|b| b.viable));
         assert_eq!(fragments.iter().map(|b| b.members.len()).sum::<usize>(), 8);
