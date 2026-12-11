@@ -2185,6 +2185,22 @@ fn render_metrics(f: &mut Frame<'_>, area: Rect, app: &App) {
 }
 
 fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
+    let symbiosis = if app.symbiosis_enabled() {
+        app.symbiosis_turn().map_or_else(
+            || " s ON | waiting for tick".to_owned(),
+            |t| {
+                format!(
+                    " s ON | U{:.2} M{} P{} H{}",
+                    t.uptake_energy,
+                    t.relations.mutualisms,
+                    t.relations.parasitisms,
+                    t.relations.cooperative_hunts,
+                )
+            },
+        )
+    } else {
+        " s symbiosis OFF".to_owned()
+    };
     let morphology = if app.morphology_enabled() {
         let (bonds, cells) = app.morphology_stats();
         morphology_status(Some((bonds, cells)))
@@ -2199,6 +2215,7 @@ fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
                 .bg(Color::Green)
                 .add_modifier(Modifier::BOLD),
         ),
+        Span::styled(symbiosis, Style::default().fg(if app.symbiosis_enabled() { Color::LightCyan } else { Color::DarkGray })),
         Span::styled(
             morphology,
             Style::default().fg(if app.morphology_enabled() {

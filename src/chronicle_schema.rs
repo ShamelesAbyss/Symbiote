@@ -5,9 +5,13 @@ use serde::{de::DeserializeOwned, Deserialize, Serialize};
 const FORMAT: &str = "symbiote-ecosystem";
 const BASE_VERSION: u32 = 2;
 const MORPHOLOGY_VERSION: u32 = 3;
+const SYMBIOSIS_VERSION: u32 = 4;
 
 pub(crate) trait ArchiveState {
     fn has_morphology(&self) -> bool;
+    fn has_symbiosis(&self) -> bool {
+        false
+    }
 }
 
 #[derive(Deserialize)]
@@ -31,7 +35,9 @@ struct StateEnvelope<T> {
 pub(crate) fn encode<T: Serialize + ArchiveState>(state: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(&EnvelopeRef {
         format: FORMAT,
-        version: if state.has_morphology() {
+        version: if state.has_symbiosis() {
+            SYMBIOSIS_VERSION
+        } else if state.has_morphology() {
             MORPHOLOGY_VERSION
         } else {
             BASE_VERSION
@@ -46,15 +52,24 @@ pub(crate) fn decode<T: DeserializeOwned + ArchiveState>(bytes: &[u8]) -> Result
     let header: Header = serde_json::from_slice(bytes).context("read Chronicle envelope")?;
     ensure!(header.format == FORMAT, "not a Symbiote ecosystem archive");
     ensure!(
-        matches!(header.version, BASE_VERSION | MORPHOLOGY_VERSION),
+        matches!(
+            header.version,
+            BASE_VERSION | MORPHOLOGY_VERSION | SYMBIOSIS_VERSION
+        ),
         "unsupported Chronicle schema {}",
         header.version
     );
     let snapshot: StateEnvelope<T> =
         serde_json::from_slice(bytes).context("decode Chronicle state")?;
     ensure!(
-        snapshot.state.has_morphology() == (header.version == MORPHOLOGY_VERSION),
-        "Chronicle morphology payload does not match its schema version"
+        match header.version {
+            BASE_VERSION => !snapshot.state.has_morphology() && !snapshot.state.has_symbiosis(),
+            MORPHOLOGY_VERSION =>
+                snapshot.state.has_morphology() && !snapshot.state.has_symbiosis(),
+            SYMBIOSIS_VERSION => snapshot.state.has_symbiosis(),
+            _ => false,
+        },
+        "Chronicle experimental payload does not match its schema version"
     );
     Ok(snapshot.state)
 }
@@ -89,6 +104,7 @@ mod tests {
             );
         }
         for invalid in [
+            &br#"{"format":"symbiote-ecosystem","version":5,"state":{}}"#[..],
             &br#"{"format":"symbiote-ecosystem","version":4,"state":{}}"#[..],
             &br#"{"format":"symbiote-ecosystem","version":3,"state":{}}"#[..],
             &br#"{"format":"symbiote-ecosystem","version":3,"state":{"morphology":null}}"#[..],

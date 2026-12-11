@@ -76,3 +76,28 @@ fi
 "$SYMBIOTE_SMOKE_BIN" archive export morphology-world morphology.json
 grep -q '"version":3' morphology.json
 echo "Morphology opt-in, save, reopen, and archive export passed."
+
+# Enable both independent experiments through the real input path and preserve both.
+mkdir ../symbiosis-world
+cd ../symbiosis-world
+(
+  sleep 1
+  printf ms
+  sleep 1
+  printf q
+) | timeout 15s script --quiet --return --flush \
+  --command 'stty rows 34 cols 118; exec "$SYMBIOTE_SMOKE_BIN"' sym-enabled.log >/dev/null
+grep -aqF $'\033[?1049l' sym-enabled.log
+launch sym-resume.log
+grep -aqF 'm ON | ' sym-resume.log
+grep -aqF 's ON' sym-resume.log
+if grep -aqF 'save protected' sym-resume.log; then
+  echo "An opt-in Symbiosis world failed to resume" >&2
+  exit 1
+fi
+"$SYMBIOTE_SMOKE_BIN" archive save symbiosis-world
+"$SYMBIOTE_SMOKE_BIN" archive export symbiosis-world symbiosis.json
+grep -q '"version":4' symbiosis.json
+"$SYMBIOTE_SMOKE_BIN" archive history symbiosis-world > symbiosis-history.json
+grep -q '"symbiosis"' symbiosis-history.json
+echo "Symbiosis and Morphogenesis co-enable, save, reopen, and report passed."

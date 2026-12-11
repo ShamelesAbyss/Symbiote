@@ -58,7 +58,7 @@ Chronicle passed Windows and Linux for `7c5a049` (42 tests), merged as `46fae0b3
 The CPU spatial grid plus independent frame/step pacing passed 48 local tests and real Linux terminal smoke. At a fixed 1,760-particle seed and 80-step workload, the paired median moved from 39.231 to 94.759 ticks/s with matching state fingerprints. The brute-force CPU reference is retained. [Method, results and caveats](VELOCITY.md). Exact push and PR workflows passed on Windows and Linux at `9671fe7`. Merged as `35fe44054177f7fb5e8961a3fb3b85c88d5cb644`. No release.
 
 
-## IV · Morphogenesis (in progress)
+## IV · Morphogenesis (complete)
 
 A first opt-in checkpoint must make persistent bonds change simulation state, not simply assign new glyphs to existing colonies. Acceptance requires a bounded graph keyed by the living entity roster, inherited and mutable development parameters, bounded elastic response and auditable energy transport, isolation of ordinary worlds, replay after saving with morphology enabled, and a discoverable Ratatui control tested through the real launcher.
 
@@ -75,3 +75,25 @@ Press `m` to enable the experimental body graph. The terminal draws verified bon
 Verification covered a real opt-in terminal launch/save/reopen, byte-identical v3 replay on a fixed fixture, enabled-state parity against the reference neighbor kernel, and three fixed 520-tick runs through reproduction and census intervals. Shape frequencies in mature worlds, opt-in throughput and Windows interactive behavior are not established. Exact Windows/Linux CI is required before merge; no release.
 
 Initial Windows CI passed 65 of 66 tests; the failed assertion used a Linux-only hash as a Windows oracle. Both runners now compile the exact Velocity baseline and candidate with the same local toolchain and compare seeded world fingerprints on that host. The cross-platform Rust test compares full version-2 bytes against an untouched twin; this does not assert bitwise replay across operating systems.
+
+
+Morphogenesis passed Linux and Windows at `2b1f36b`: 66 tests each, optimized binaries, Linux terminal smoke, and exact same-run default world parity against Velocity on both systems. Windows and Linux each matched the Velocity binary on their own platform, not each other. Merged as `9ad2192983c3bc779c186b2997ff2947bd8064fd`. No release.
+
+## V · Symbiosis (in progress)
+
+Start from the verified Morphogenesis merge. Acceptance requires real local relationships with distinct costs and benefits, a finite resource field and chemical signaling, and ledger equations whose units and scope are explicit. Use reproducible fixtures for cooperative and asymmetric interactions before drawing conclusions about mature ecosystems. When never enabled, the new layer must not change pre-existing worlds or archive bytes. No release.
+
+
+### Symbiosis mechanism notes
+
+The relationship pass considers only local eligible participants. Producers can exchange food for a recycler's protection, commensals can capture otherwise dissipated host waste, parasites draw down host balances, and dependent cells pay additional upkeep when they lack nearby hosts. Predatory contact can involve a second hunter only if both hunters can reach the same unprotected prey. The ecology engine counts transfers before conversion, conversion losses, and maintenance dissipation. Dense spatial bins deliberately bound neighbor sampling and are not a complete census of every contact; stable ID order is deterministic but can bias dense cases.
+
+The separately metered field distributes local finite nutrient stock proportionally among simultaneous requests. It adds a bounded abiotic supply and records recycled contributions, withdrawal, and remaining stock. Signals have closed-boundary diffusion and a measured decay sink. Nutrient stock, signal, and particle energy are distinct quantities. The accounting applies to this experiment's own step only, not to legacy Genesis processes, which still have sources and sinks not covered by this ledger.
+
+A v4 replay test uncovered a one-ULP input rounding difference: archived nutrient stock `3.9829999999999997` decoded as `3.983` under the default parser. Enable serde_json's existing exact float round-trip feature (no dependency or lockfile changes). Preserve default v2 archive encoding and continue testing older snapshots and active morphology replay.
+
+### Symbiosis closure candidate
+
+Press `s` to start or pause the experiment independently of Morphogenesis. Ecological guilds differ in baseline nutrient demand and sensitivity to the diffused chemical field; the signal is a non-energy tracer of recycling, not an unmetered energy source. The footer shows latest uptake and selected relationship counts. `archive history [NAME]` includes the last accounted turn with distinct nutrient, signal, and particle energy ledgers; it does not claim to store every historical Symbiosis event. A saved or paused experiment uses v4; worlds that have not enabled it still use their original v2/v3 format.
+
+Local Linux: 78 tests, including six relationship fixtures and three field fixtures, exact active v4 replay, and two 520-tick runs with the body graph disabled vs. enabled that passed the balance checks and retained valid archives. These tests establish the mechanisms and limited accounting, not long-term coexistence or ecosystem stability. No release. Exact Windows/Linux CI and disabled-path parity are merge gates.

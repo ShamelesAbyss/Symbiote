@@ -19,6 +19,8 @@ use crate::{
     },
     smarticles::SmarticleField,
     species::{derive_archetype, Archetype, SpeciesBank},
+    symbiosis::{self, SymbiosisInput, SymbiosisStats},
+    symbiosis_field::{FieldPoint, ResourceRequest, SymbiosisField},
     tree::TreeProfile,
 };
 
@@ -126,6 +128,116 @@ fn deserialize_morphology<'de, D: serde::Deserializer<'de>>(
     MorphologyState::deserialize(deserializer).map(Some)
 }
 
+#[derive(Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SymbiosisTurn {
+    pub turn: u64,
+    pub relations: SymbiosisStats,
+    pub nutrient_start: f64,
+    pub nutrient_abiotic_source: f64,
+    pub nutrient_recycled_energy: f64,
+    pub nutrient_consumed: f64,
+    pub nutrient_end: f64,
+    pub signal_start: f64,
+    pub signal_emitted: f64,
+    pub signal_decay: f64,
+    pub signal_end: f64,
+    pub particle_energy_start: f64,
+    pub particle_energy_end: f64,
+    pub uptake_energy: f64,
+    pub signal_biased_requests: usize,
+    pub uptake_conversion_loss: f64,
+    pub rounding_residual: f64,
+}
+
+impl SymbiosisTurn {
+    fn validate(&self, age: u64) -> anyhow::Result<()> {
+        self.relations
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid Symbiosis interactions: {error}"))?;
+        anyhow::ensure!(
+            self.turn > 0 && self.turn <= age && self.signal_biased_requests <= MAX_PARTICLES,
+            "Symbiosis turn outside world age"
+        );
+        let nonnegative = [
+            self.nutrient_start,
+            self.nutrient_abiotic_source,
+            self.nutrient_recycled_energy,
+            self.nutrient_consumed,
+            self.nutrient_end,
+            self.signal_start,
+            self.signal_emitted,
+            self.signal_decay,
+            self.signal_end,
+            self.uptake_energy,
+            self.uptake_conversion_loss,
+        ];
+        anyhow::ensure!(
+            nonnegative
+                .into_iter()
+                .all(|value| value.is_finite() && (0.0..=100_000.0).contains(&value))
+                && self.particle_energy_start.is_finite()
+                && self.particle_energy_end.is_finite()
+                && self.rounding_residual.is_finite(),
+            "invalid Symbiosis ledger numbers"
+        );
+        anyhow::ensure!(
+            (self.nutrient_start + self.nutrient_abiotic_source + self.nutrient_recycled_energy
+                - self.nutrient_consumed
+                - self.nutrient_end)
+                .abs()
+                <= 1e-6,
+            "Symbiosis nutrient ledger does not balance"
+        );
+        anyhow::ensure!(
+            (self.signal_start + self.signal_emitted - self.signal_decay - self.signal_end).abs()
+                <= 1e-6,
+            "Symbiosis signal ledger does not balance"
+        );
+        let model = self.uptake_energy
+            - self.nutrient_recycled_energy
+            - f64::from(self.relations.conversion_loss)
+            - f64::from(self.relations.maintenance_loss);
+        anyhow::ensure!(
+            (self.uptake_energy + self.uptake_conversion_loss - self.nutrient_consumed).abs()
+                <= 1e-6
+                && (self.particle_energy_end
+                    - self.particle_energy_start
+                    - model
+                    - self.rounding_residual)
+                    .abs()
+                    <= 1e-6
+                && self.rounding_residual.abs() <= 0.08,
+            "Symbiosis particle energy ledger does not balance"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SymbiosisState {
+    enabled: bool,
+    field: SymbiosisField,
+    last: Option<SymbiosisTurn>,
+}
+
+impl SymbiosisState {
+    fn new() -> Self {
+        Self {
+            enabled: true,
+            field: SymbiosisField::new(24, 12).expect("fixed valid dimensions"),
+            last: None,
+        }
+    }
+}
+
+fn deserialize_symbiosis<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<SymbiosisState>, D::Error> {
+    SymbiosisState::deserialize(deserializer).map(Some)
+}
+
 #[derive(Serialize, Deserialize)]
 struct EcosystemState {
     particles: Vec<Particle>,
@@ -157,11 +269,21 @@ struct EcosystemState {
         deserialize_with = "deserialize_morphology"
     )]
     morphology: Option<MorphologyState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_symbiosis"
+    )]
+    symbiosis: Option<SymbiosisState>,
 }
 
 impl crate::chronicle_schema::ArchiveState for EcosystemState {
     fn has_morphology(&self) -> bool {
         self.morphology.is_some()
+    }
+
+    fn has_symbiosis(&self) -> bool {
+        self.symbiosis.is_some()
     }
 }
 
@@ -250,6 +372,7 @@ pub struct App {
     lineage: LineageLedger,
     colony_history: ColonyHistory,
     morphology: Option<MorphologyState>,
+    symbiosis: Option<SymbiosisState>,
     pub seed: u64,
     pub age: u64,
     pub generation: u64,
@@ -324,6 +447,13 @@ impl App {
 
     pub fn print_history(&self) -> anyhow::Result<()> {
         #[derive(Serialize)]
+        struct SymbiosisReport<'a> {
+            enabled: bool,
+            scope: &'static str,
+            latest_turn: Option<&'a SymbiosisTurn>,
+        }
+
+        #[derive(Serialize)]
         struct Report<'a> {
             seed: u64,
             tick: u64,
@@ -332,6 +462,8 @@ impl App {
             dropped_entity_events: u64,
             retained_colony_events: &'a VecDeque<crate::colony_history::CensusEvent>,
             dropped_colony_events: u64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            symbiosis: Option<SymbiosisReport<'a>>,
         }
         let report = Report {
             seed: self.seed,
@@ -341,6 +473,11 @@ impl App {
             dropped_entity_events: self.lineage.dropped_events(),
             retained_colony_events: self.colony_history.events(),
             dropped_colony_events: self.colony_history.dropped_events(),
+            symbiosis: self.symbiosis.as_ref().map(|s| SymbiosisReport {
+                enabled: s.enabled,
+                scope: "latest modeled post-physics turn; not whole-world conservation; signal units separate",
+                latest_turn: s.last.as_ref(),
+            }),
         };
         println!("{}", serde_json::to_string_pretty(&report)?);
         Ok(())
@@ -372,6 +509,7 @@ impl App {
             lineage: LineageLedger::default(),
             colony_history: ColonyHistory::default(),
             morphology: None,
+            symbiosis: None,
             seed,
             age: 0,
             generation: 0,
@@ -485,6 +623,135 @@ impl App {
         }
     }
 
+    pub fn symbiosis_enabled(&self) -> bool {
+        self.symbiosis.as_ref().is_some_and(|state| state.enabled)
+    }
+
+    pub fn set_symbiosis_enabled(&mut self, enabled: bool) {
+        if let Some(state) = &mut self.symbiosis {
+            state.enabled = enabled;
+        } else if enabled {
+            self.symbiosis = Some(SymbiosisState::new());
+        }
+    }
+
+    pub(crate) fn symbiosis_turn(&self) -> Option<&SymbiosisTurn> {
+        self.symbiosis.as_ref()?.last.as_ref()
+    }
+
+    fn step_symbiosis(&mut self) {
+        let Some(state) = self.symbiosis.as_mut().filter(|state| state.enabled) else {
+            return;
+        };
+        let point = |p: &Particle| FieldPoint { x: p.x, y: p.y };
+        let eligible = |p: &Particle| {
+            p.entity_id.is_some()
+                && (0.0..=160.0).contains(&p.energy)
+                && (-1.2..=1.2).contains(&p.x)
+                && (-1.2..=1.2).contains(&p.y)
+        };
+        let inputs: Vec<_> = self
+            .particles
+            .iter()
+            .filter(|p| eligible(p))
+            .filter_map(|p| {
+                Some(SymbiosisInput {
+                    id: p.entity_id?,
+                    species: symbiosis_guild(p),
+                    x: p.x,
+                    y: p.y,
+                    energy: p.energy,
+                })
+            })
+            .collect();
+        let result = match symbiosis::step(&inputs) {
+            Ok(result) => result,
+            Err(error) => {
+                state.enabled = false;
+                self.push_event(&format!("Symbiosis paused; field retained: {error}"));
+                return;
+            }
+        };
+        let effects: BTreeMap<_, _> = result
+            .effects
+            .into_iter()
+            .map(|effect| (effect.id, effect.energy_delta))
+            .collect();
+        let start: f64 = self.particles.iter().map(|p| f64::from(p.energy)).sum();
+        for p in &mut self.particles {
+            if let Some(delta) = p.entity_id.and_then(|id| effects.get(&id)) {
+                p.energy += *delta;
+            }
+            if eligible(p)
+                && p.energy > 125.0
+                && p.entity_id.is_some_and(|id| id.get() % 7 == self.age % 7)
+            {
+                let moved = state.field.deposit_stock(point(p), 0.010);
+                p.energy -= moved as f32;
+                // This is a separate, non-energy chemical cue of accepted recycling.
+                state.field.emit(point(p), moved * 2.0);
+            }
+        }
+        let mut recipients = Vec::new();
+        let mut requests = Vec::new();
+        let mut signal_biased_requests = 0;
+        for (index, p) in self.particles.iter().enumerate() {
+            if !eligible(p) || p.energy >= 105.0 {
+                continue;
+            }
+            let at = point(p);
+            let Some(sample) = state.field.sample(at) else {
+                continue;
+            };
+            let guild = symbiosis_guild(p);
+            let amount = symbiosis_nutrient_demand(guild, sample.nutrient, sample.signal);
+            let unassisted = symbiosis_nutrient_demand(guild, sample.nutrient, 0.0);
+            signal_biased_requests += usize::from(amount > unassisted);
+            recipients.push(index);
+            requests.push(ResourceRequest { at, amount });
+        }
+        const UPTAKE_EFFICIENCY: f64 = 0.8;
+        let mut uptake_energy = 0.0;
+        for (index, taken) in recipients
+            .into_iter()
+            .zip(state.field.split_stock(&requests))
+        {
+            let usable = taken * UPTAKE_EFFICIENCY;
+            self.particles[index].energy += usable as f32;
+            uptake_energy += usable;
+        }
+        let field = state.field.advance();
+        let end: f64 = self.particles.iter().map(|p| f64::from(p.energy)).sum();
+        let modeled = uptake_energy
+            - field.nutrient_recycled
+            - f64::from(result.stats.conversion_loss)
+            - f64::from(result.stats.maintenance_loss);
+        let turn = SymbiosisTurn {
+            turn: self.age + 1,
+            relations: result.stats,
+            nutrient_start: field.nutrient_start,
+            nutrient_abiotic_source: field.nutrient_source,
+            nutrient_recycled_energy: field.nutrient_recycled,
+            nutrient_consumed: field.nutrient_consumed,
+            nutrient_end: field.nutrient_end,
+            signal_start: field.signal_start,
+            signal_emitted: field.signal_emitted,
+            signal_decay: field.signal_decay,
+            signal_end: field.signal_end,
+            particle_energy_start: start,
+            particle_energy_end: end,
+            uptake_energy,
+            signal_biased_requests,
+            uptake_conversion_loss: field.nutrient_consumed - uptake_energy,
+            rounding_residual: end - start - modeled,
+        };
+        debug_assert!(
+            turn.validate(self.age + 1).is_ok(),
+            "Symbiosis model ledger must balance"
+        );
+        state.last = Some(turn);
+    }
+
     pub fn step(&mut self) {
         self.step_inner(None, false);
     }
@@ -579,6 +846,7 @@ impl App {
             *elapsed = started.elapsed();
         }
         self.step_morphology();
+        self.step_symbiosis();
 
         if self.age < DISPERSAL_WARMUP_TICKS {
             self.apply_early_dispersal();
@@ -1395,6 +1663,7 @@ impl App {
             enabled: true,
             graph: Morphology::default(),
         });
+        self.symbiosis = self.symbiosis_enabled().then(SymbiosisState::new);
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age);
 
         self.particles.clear();
@@ -1606,8 +1875,8 @@ impl App {
         };
         state.validate()?;
         anyhow::ensure!(
-            state.morphology.is_none(),
-            "unexpected morphology in legacy archive"
+            state.morphology.is_none() && state.symbiosis.is_none(),
+            "unexpected experimental layer in legacy archive"
         );
         Self::validate_lineage(&state)?;
         Ok(Some(Self::restore(state, None)))
@@ -1648,6 +1917,16 @@ impl App {
                 morphology.graph.entity_ids().all(|id| lineage.is_alive(id)),
                 "morphology roster contains nonliving entity"
             );
+        }
+        if let Some(symbiosis) = &state.symbiosis {
+            anyhow::ensure!(state.lineage.is_some(), "Symbiosis requires stable lineage");
+            anyhow::ensure!(
+                symbiosis.field.is_valid(),
+                "invalid Symbiosis chemistry field"
+            );
+            if let Some(last) = &symbiosis.last {
+                last.validate(state.age)?;
+            }
         }
         if let Some(history) = &state.colony_history {
             history.validate_snapshot()?;
@@ -1741,6 +2020,7 @@ impl App {
             lineage,
             colony_history: state.colony_history.unwrap_or_default(),
             morphology: state.morphology,
+            symbiosis: state.symbiosis,
             seed: state.seed,
             age: state.age,
             generation: state.generation,
@@ -1787,6 +2067,7 @@ impl App {
             lineage: Some(self.lineage.clone()),
             colony_history: Some(self.colony_history.clone()),
             morphology: self.morphology.clone(),
+            symbiosis: self.symbiosis.clone(),
         }
     }
 
@@ -2076,6 +2357,20 @@ impl App {
 
 const EVENT_HISTORY_LIMIT: usize = 9;
 
+fn symbiosis_guild(p: &Particle) -> u64 {
+    // Before species classification, tribe is an ecological guild, not a species claim.
+    p.species_id.unwrap_or(u64::MAX - p.tribe.index() as u64)
+}
+
+fn symbiosis_nutrient_demand(guild: u64, stock: f64, signal: f64) -> f64 {
+    let (base, sensitivity) = match guild % 3 {
+        0 => (0.025, 0.014),
+        1 => (0.035, 0.009),
+        _ => (0.045, 0.003),
+    };
+    (base + sensitivity * signal.clamp(0.0, 1.0)).min(stock)
+}
+
 fn recent_events(mut events: Vec<String>) -> VecDeque<String> {
     let cutoff = events.len().saturating_sub(EVENT_HISTORY_LIMIT);
     events.drain(..cutoff);
@@ -2351,6 +2646,105 @@ mod chronicle_tests {
             .is_none());
     }
 
+    fn assert_same_archive(expected: &[u8], actual: &[u8]) {
+        if expected != actual {
+            let at = expected
+                .iter()
+                .zip(actual)
+                .position(|(a, b)| a != b)
+                .unwrap_or(expected.len().min(actual.len()));
+            let snippet = |bytes: &[u8]| {
+                String::from_utf8_lossy(&bytes[at.saturating_sub(24)..(at + 32).min(bytes.len())])
+                    .into_owned()
+            };
+            panic!(
+                "Archive first differs at {at}: expected {:?}, actual {:?}",
+                snippet(expected),
+                snippet(actual)
+            );
+        }
+    }
+
+    #[test]
+    fn symbiosis_nutrient_preferences_are_local_and_bounded() {
+        let low = symbiosis_nutrient_demand(0, 2.0, 0.0);
+        let high = symbiosis_nutrient_demand(2, 2.0, 0.0);
+        assert!(high > low);
+        let first_bias = symbiosis_nutrient_demand(0, 2.0, 1.0) - low;
+        let second_bias = symbiosis_nutrient_demand(2, 2.0, 1.0) - high;
+        assert!(first_bias > second_bias && second_bias > 0.0);
+        assert_eq!(symbiosis_nutrient_demand(0, 0.01, 1.0), 0.01);
+        assert_eq!(
+            symbiosis_nutrient_demand(2, 2.0, 99.0),
+            symbiosis_nutrient_demand(2, 2.0, 1.0)
+        );
+    }
+
+    #[test]
+    fn symbiosis_routes_energy_and_replays_a_real_v4_turn() {
+        let mut live = App::benchmark_world(8731, 16);
+        for (i, particle) in live.particles.iter_mut().enumerate() {
+            particle.x = i as f32 * 0.009;
+            particle.y = 0.0;
+            particle.vx = 0.0;
+            particle.vy = 0.0;
+            particle.energy = if i % 2 == 0 { 135.0 } else { 40.0 };
+        }
+        let v2 = crate::chronicle_schema::encode(&live.snapshot()).unwrap();
+        let mut control = App::open_archive_bytes(&v2).unwrap();
+        control.set_symbiosis_enabled(false);
+        assert_eq!(
+            crate::chronicle_schema::encode(&control.snapshot()).unwrap(),
+            v2
+        );
+        assert!(!control.symbiosis_enabled());
+
+        live.set_symbiosis_enabled(true);
+        live.step();
+        control.step();
+        let turn = live.symbiosis_turn().unwrap();
+        turn.validate(live.age).unwrap();
+        assert!(turn.nutrient_consumed > 0.0);
+        assert!(turn.uptake_energy > 0.0 && turn.uptake_conversion_loss > 0.0);
+        assert!(live
+            .particles
+            .iter()
+            .zip(&control.particles)
+            .any(|(a, b)| a.energy != b.energy));
+        let bytes = crate::chronicle_schema::encode(&live.snapshot()).unwrap();
+        assert!(bytes.starts_with(br#"{"format":"symbiote-ecosystem","version":4,"state":"#));
+        for old_version in [2, 3] {
+            let mut wrong: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            wrong["version"] = old_version.into();
+            assert!(App::verify_archive(&serde_json::to_vec(&wrong).unwrap()).is_err());
+        }
+        let mut broken: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        broken["state"]["symbiosis"]["last"]["signal_end"] = 999.0.into();
+        assert!(App::verify_archive(&serde_json::to_vec(&broken).unwrap()).is_err());
+
+        let mut restored = App::open_archive_bytes(&bytes).unwrap();
+        assert!(restored.symbiosis_enabled());
+        assert_eq!(restored.symbiosis_turn().unwrap().turn, live.age);
+        let reencoded = crate::chronicle_schema::encode(&restored.snapshot()).unwrap();
+        assert_same_archive(&bytes, &reencoded);
+        for _ in 0..10 {
+            live.step();
+            restored.step();
+        }
+        assert_same_archive(
+            &crate::chronicle_schema::encode(&live.snapshot()).unwrap(),
+            &crate::chronicle_schema::encode(&restored.snapshot()).unwrap(),
+        );
+        restored.set_symbiosis_enabled(false);
+        let last = restored.symbiosis_turn().unwrap().turn;
+        restored.step();
+        assert_eq!(restored.symbiosis_turn().unwrap().turn, last);
+        let paused = crate::chronicle_schema::encode(&restored.snapshot()).unwrap();
+        let paused = App::open_archive_bytes(&paused).unwrap();
+        assert!(!paused.symbiosis_enabled());
+        assert_eq!(paused.symbiosis_turn().unwrap().turn, last);
+    }
+
     #[test]
     fn actual_reproduction_and_selection_update_the_saved_roster() {
         use crate::lineage::LineageEventKind;
@@ -2475,5 +2869,37 @@ mod morphology_runtime_tests {
             indexed.benchmark_fingerprint().unwrap(),
             reference.benchmark_fingerprint().unwrap()
         );
+    }
+}
+
+#[cfg(test)]
+mod symbiosis_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn local_energy_and_field_ledgers_stay_balanced_through_reproduction_census() {
+        for (seed, morphology) in [(6203, false), (9161, true)] {
+            let mut world = App::benchmark_world(seed, 128);
+            world.set_morphology_enabled(morphology);
+            world.set_symbiosis_enabled(true);
+            let mut total_usable = 0.0;
+            for _ in 0..520 {
+                world.step();
+                assert!(world.symbiosis_enabled());
+                let turn = world
+                    .symbiosis_turn()
+                    .expect("active step produced a ledger");
+                turn.validate(world.age).unwrap();
+                total_usable += turn.uptake_energy;
+            }
+            assert!(total_usable > 0.0, "seed {seed} did not use finite stock");
+            let snapshot = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+            let restored = App::open_archive_bytes(&snapshot).unwrap();
+            assert_eq!(restored.morphology_enabled(), morphology);
+            assert_eq!(
+                snapshot,
+                crate::chronicle_schema::encode(&restored.snapshot()).unwrap()
+            );
+        }
     }
 }
