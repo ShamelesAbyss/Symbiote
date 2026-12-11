@@ -1959,18 +1959,12 @@ fn render_events(f: &mut Frame<'_>, area: Rect, app: &App) {
         ])),
     ];
 
-    items.extend(
-        app.events
-            .iter()
-            .rev()
-            .map(|event| {
-                ListItem::new(Line::from(Span::styled(
-                    event.clone(),
-                    Style::default().fg(Color::Cyan),
-                )))
-            })
-            .collect::<Vec<_>>(),
-    );
+    items.extend(app.events.iter().rev().map(|event| {
+        ListItem::new(Line::from(Span::styled(
+            event.as_str(),
+            Style::default().fg(Color::Cyan),
+        )))
+    }));
 
     f.render_widget(
         List::new(items).block(

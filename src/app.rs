@@ -1215,7 +1215,7 @@ impl App {
             tree_profile: TreeProfile::default(),
             matrix_pressure: 0.0,
             environment: state.environment,
-            events: VecDeque::from(state.events),
+            events: recent_events(state.events),
             camera_x: 0.0,
             camera_y: 0.0,
             camera_zoom: 1.0,
@@ -1533,9 +1533,29 @@ impl App {
     fn push_event(&mut self, msg: &str) {
         self.events.push_back(format!("[{}] {}", self.age, msg));
 
-        if self.events.len() > 9 {
-            self.events.pop_front();
-        }
+        self.events.drain(..self.events.len().saturating_sub(EVENT_HISTORY_LIMIT));
+    }
+}
+
+const EVENT_HISTORY_LIMIT: usize = 9;
+
+fn recent_events(mut events: Vec<String>) -> VecDeque<String> {
+    let cutoff = events.len().saturating_sub(EVENT_HISTORY_LIMIT);
+    events.drain(..cutoff);
+    VecDeque::from(events)
+}
+
+#[cfg(test)]
+mod runtime_history_tests {
+    use super::{recent_events, EVENT_HISTORY_LIMIT};
+
+    #[test]
+    fn legacy_history_retains_only_latest_entries_in_order() {
+        let events = recent_events((0..20).map(|i| i.to_string()).collect());
+        assert_eq!(events.len(), EVENT_HISTORY_LIMIT);
+        assert_eq!(events.front().map(String::as_str), Some("11"));
+        assert_eq!(events.back().map(String::as_str), Some("19"));
+        assert!(recent_events(Vec::new()).is_empty());
     }
 }
 
