@@ -97,8 +97,9 @@ impl CathedralLineage {
 
     /// Largest absolute surviving-membership intersections win one-to-one.
     /// Ties use lower previous body ID, then lexicographic new membership.
-    /// Remaining overlaps are still recorded as observed split/fusion links,
-    /// regardless of which identity survived; no proximity inference.
+    /// Split/fusion evidence is stricter than identity matching: a link must
+    /// share at least two surviving cells and 25% of both endpoints. Any
+    /// overlap prevents a synthetic appearance/disappearance event.
     pub fn observe(
         &mut self,
         tick: u64,
@@ -144,10 +145,19 @@ impl CathedralLineage {
         }
         let mut old_links = vec![Vec::new(); self.bodies.len()];
         let mut new_links = vec![Vec::new(); observed.len()];
+        let mut old_seen = vec![false; self.bodies.len()];
+        let mut new_seen = vec![false; observed.len()];
         let mut candidates = Vec::with_capacity(counts.len());
         for ((old, new), common) in counts {
-            old_links[old].push(new);
-            new_links[new].push(old);
+            old_seen[old] = true;
+            new_seen[new] = true;
+            if common >= 2
+                && common * 4 >= self.bodies[old].members.len()
+                && common * 4 >= observed[new].len()
+            {
+                old_links[old].push(new);
+                new_links[new].push(old);
+            }
             candidates.push((std::cmp::Reverse(common), old, new));
         }
         candidates.sort_unstable();
@@ -179,7 +189,7 @@ impl CathedralLineage {
         let mut changes = Vec::new();
         for (old, links) in old_links.into_iter().enumerate() {
             let from = self.bodies[old].id;
-            if links.is_empty() {
+            if !old_seen[old] {
                 changes.push(BodyEventKind::Disappeared { body: from });
             } else if links.len() > 1 {
                 let mut into: Vec<_> = links.into_iter().map(|new| ids[new]).collect();
@@ -189,7 +199,7 @@ impl CathedralLineage {
         }
         for (new, links) in new_links.into_iter().enumerate() {
             let into = ids[new];
-            if links.is_empty() {
+            if !new_seen[new] {
                 changes.push(BodyEventKind::Observed { body: into });
             } else if links.len() > 1 {
                 let from = links.into_iter().map(|old| self.bodies[old].id).collect();
@@ -317,6 +327,38 @@ mod tests {
         );
         assert_eq!(history.bodies()[0].id, root);
         assert!(history.is_valid());
+    }
+
+    #[test]
+    fn single_cell_defection_does_not_fake_split_or_fusion() {
+        let cells = entities(6);
+        let mut history = CathedralLineage::default();
+        history
+            .observe(1, &[cells[..3].to_vec(), cells[3..].to_vec()])
+            .unwrap();
+        let ids: Vec<_> = history.bodies().iter().map(|body| body.id).collect();
+        let initial = history.events().len();
+        history
+            .observe(2, &[cells[..2].to_vec(), cells[2..].to_vec()])
+            .unwrap();
+        assert_eq!(history.events().len(), initial);
+        assert!(history.bodies().iter().map(|body| body.id).eq(ids));
+    }
+
+    #[test]
+    fn tiny_aggregate_overlap_does_not_meet_bilateral_threshold() {
+        let cells = entities(20);
+        let mut history = CathedralLineage::default();
+        history
+            .observe(1, &[cells[..10].to_vec(), cells[10..].to_vec()])
+            .unwrap();
+        let initial = history.events().len();
+        let mut new_large = cells[10..].to_vec();
+        new_large.extend_from_slice(&cells[8..10]);
+        history
+            .observe(2, &[cells[..8].to_vec(), new_large])
+            .unwrap();
+        assert_eq!(history.events().len(), initial);
     }
 
     #[test]
