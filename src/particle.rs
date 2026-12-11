@@ -86,7 +86,7 @@ impl RareTrait {
     }
 }
 
-#[derive(Clone, Copy, Serialize, Deserialize)]
+#[derive(Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct Genome {
     pub perception: f32,
     pub hunger: f32,
@@ -100,6 +100,8 @@ pub struct Genome {
 
 #[derive(Clone, Copy, Serialize, Deserialize)]
 pub struct Particle {
+    #[serde(default)]
+    pub entity_id: Option<crate::lineage::EntityId>,
     pub x: f32,
     pub y: f32,
     pub vx: f32,

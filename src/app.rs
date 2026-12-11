@@ -2,10 +2,12 @@ use crate::observer::ObserverState;
 use crate::{
     automata::CellularAutomata,
     cluster::{ClusterEvents, ClusterTracker},
+    colony_history::{ColonyHistory, ColonyId, ColonyObservation, SpeciesTransition},
     density::DensitySnapshot,
     ecology::Ecology,
     field::{FieldConfig, PatternField},
     life::AxiomLattice,
+    lineage::{EntityId, LineageLedger},
     memory::MemoryBank,
     particle::{Genome, Particle, RareTrait, Tribe},
     pattern::{PatternKind, PatternMotion, PatternSignature},
@@ -22,14 +24,15 @@ use crate::{
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{HashMap, VecDeque},
-    fs,
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     path::Path,
 };
 
 const ECOSYSTEM_PATH: &str = "memory/ecosystem_state.json";
 const ECOSYSTEM_SCHEMA_PATH: &str = "memory/ecosystem_schema.txt";
 const ECOSYSTEM_SCHEMA_VERSION: &str = "trunk-root-v1";
+// Use a distinct prefix so legacy data is never overwritten or included in generation rotation.
+const CHRONICLE_PATH: &str = "memory/chronicle/ecosystem.json";
 
 pub const TRIBE_COUNT: usize = Tribe::COUNT;
 pub const PARTICLE_COUNT: usize = 576;
@@ -123,6 +126,16 @@ struct EcosystemState {
     tick_ms: u64,
     environment: Environment,
     events: Vec<String>,
+    #[serde(default)]
+    smarticle_field: Option<SmarticleField>,
+    #[serde(default)]
+    pattern_field: Option<PatternField>,
+    #[serde(default)]
+    axiom_lattice: Option<AxiomLattice>,
+    #[serde(default)]
+    lineage: Option<LineageLedger>,
+    #[serde(default)]
+    colony_history: Option<ColonyHistory>,
 }
 
 impl EcosystemState {
@@ -207,6 +220,8 @@ pub struct App {
     pub pattern_field: PatternField,
     pub axiom_lattice: AxiomLattice,
     pub memory: MemoryBank,
+    lineage: LineageLedger,
+    colony_history: ColonyHistory,
     pub seed: u64,
     pub age: u64,
     pub generation: u64,
@@ -243,7 +258,78 @@ impl App {
         };
 
         let seed = now_seed();
+        let memory = if save_protection.is_some() {
+            MemoryBank::new(seed)
+        } else {
+            MemoryBank::load_or_new(seed)
+        };
+        let mut app = Self::seeded(seed, memory, save_protection);
+        app.save_all();
+        app
+    }
 
+    pub fn seeded_session(seed: u64) -> Self {
+        Self::seeded(
+            seed,
+            MemoryBank::new(seed),
+            Some("Read-only seeded session".to_string()),
+        )
+    }
+
+    pub fn current_archive_bytes() -> anyhow::Result<Vec<u8>> {
+        let app = Self::load_ecosystem()?
+            .ok_or_else(|| anyhow::anyhow!("No current ecosystem has been saved"))?;
+        anyhow::ensure!(
+            app.save_protection.is_none(),
+            "Current ecosystem is in recovery; its files were not changed"
+        );
+        let bytes = crate::chronicle_schema::encode(&app.snapshot())?;
+        Self::verify_archive(&bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn print_current_history() -> anyhow::Result<()> {
+        let app = Self::load_ecosystem()?
+            .ok_or_else(|| anyhow::anyhow!("No current ecosystem has been saved"))?;
+        app.print_history()
+    }
+
+    pub fn print_history(&self) -> anyhow::Result<()> {
+        #[derive(Serialize)]
+        struct Report<'a> {
+            seed: u64,
+            tick: u64,
+            living_entity_ids: Vec<u64>,
+            retained_entity_events: &'a VecDeque<crate::lineage::LineageEvent>,
+            dropped_entity_events: u64,
+            retained_colony_events: &'a VecDeque<crate::colony_history::CensusEvent>,
+            dropped_colony_events: u64,
+        }
+        let report = Report {
+            seed: self.seed,
+            tick: self.age,
+            living_entity_ids: self.lineage.living_ids().map(EntityId::get).collect(),
+            retained_entity_events: self.lineage.events(),
+            dropped_entity_events: self.lineage.dropped_events(),
+            retained_colony_events: self.colony_history.events(),
+            dropped_colony_events: self.colony_history.dropped_events(),
+        };
+        println!("{}", serde_json::to_string_pretty(&report)?);
+        Ok(())
+    }
+
+    pub fn verify_archive(bytes: &[u8]) -> anyhow::Result<()> {
+        Self::decode_chronicle(bytes).map(|_| ())
+    }
+
+    pub fn open_archive_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        Ok(Self::restore(
+            Self::decode_chronicle(bytes)?,
+            Some("Read-only named archive".to_string()),
+        ))
+    }
+
+    fn seeded(seed: u64, memory: MemoryBank, save_protection: Option<String>) -> Self {
         let mut app = Self {
             particles: Vec::new(),
             rules: build_rule_matrix(seed),
@@ -254,11 +340,9 @@ impl App {
             smarticle_field: SmarticleField::from_seed(seed ^ 0x5A17_C1E5),
             pattern_field: PatternField::new(96, 48, FieldConfig::default()),
             axiom_lattice: AxiomLattice::new(seed ^ 0xA011_0C1C, 96, 48),
-            memory: if save_protection.is_some() {
-                MemoryBank::new(seed)
-            } else {
-                MemoryBank::load_or_new(seed)
-            },
+            memory,
+            lineage: LineageLedger::default(),
+            colony_history: ColonyHistory::default(),
             seed,
             age: 0,
             generation: 0,
@@ -277,7 +361,7 @@ impl App {
             save_protection,
         };
 
-        app.reset_particles();
+        app.reseed_particles();
         app.push_event("bottom-seeded trunk roots online");
         app.push_event("organic upward root growth online");
         app.push_event("regenerative substrate online");
@@ -408,12 +492,55 @@ impl App {
 
         if self.age % 72 == 0 {
             let before_species = self.species_bank.species.len();
+            let old_colonies: BTreeMap<_, _> = self
+                .particles
+                .iter()
+                .filter_map(|p| p.entity_id.map(|id| (id, p.cluster_id.map(ColonyId))))
+                .collect();
+            let old_active_species: BTreeSet<_> = self
+                .species_bank
+                .species
+                .iter()
+                .filter(|species| !species.extinct)
+                .map(|species| species.id)
+                .collect();
 
             let cluster_events =
                 self.clusters
                     .update(&mut self.particles, &mut self.species_bank, self.age);
 
             let after_species = self.species_bank.species.len();
+            let survivors: Vec<_> = self
+                .particles
+                .iter()
+                .filter_map(|p| {
+                    let entity = p.entity_id?;
+                    let before = *old_colonies.get(&entity)?;
+                    Some(ColonyObservation {
+                        entity,
+                        before,
+                        after: p.cluster_id.map(ColonyId),
+                    })
+                })
+                .collect();
+            let extinctions: Vec<_> = self
+                .species_bank
+                .species
+                .iter()
+                .filter(|species| species.extinct && old_active_species.contains(&species.id))
+                .map(|species| SpeciesTransition {
+                    species: species.id,
+                    before_active: true,
+                    after_active: false,
+                })
+                .collect();
+            if let Err(error) =
+                self.colony_history
+                    .record_census(self.age, &survivors, &extinctions)
+            {
+                self.save_protection = Some(format!("Colony census rejected: {error}"));
+                self.push_event("Colony census error; prior archive protected");
+            }
 
             if after_species > before_species {
                 self.memory.total_species_created += (after_species - before_species) as u64;
@@ -702,6 +829,24 @@ impl App {
                 child.species_id = None;
             }
 
+            child.entity_id = self.record_birth(
+                self.age,
+                parent.entity_id,
+                maybe_partner.and_then(|p| p.entity_id),
+            );
+            if let Some(id) = child.entity_id {
+                // Compare against the pre-mutation inherited genome, not just parent identity.
+                let baseline = if let Some(partner) = maybe_partner {
+                    inherited_pair_genome(parent.genome, partner.genome)
+                } else {
+                    parent.genome
+                };
+                if child.genome != baseline {
+                    if let Err(error) = self.lineage.mutation(self.age, id) {
+                        self.protect_lineage(error);
+                    }
+                }
+            }
             self.species_bank.record_birth(parent.species_id);
             children.push(child);
         }
@@ -728,6 +873,7 @@ impl App {
         let adaptive_stability = 1.0 - self.memory.mutation_pressure() * 0.08;
         let pathfinder_relief = self.memory.pathfinder_bias() * 0.035;
 
+        let mut removed_ids = Vec::new();
         self.particles.retain(|particle| {
             let old_age_pressure = if particle.age > 36_000 { 0.03 } else { 0.0 };
             let energy_score = (particle.energy / 130.0).clamp(0.0, 1.0);
@@ -774,8 +920,18 @@ impl App {
                 .clamp(0.35, 0.9995)
                 * adaptive_stability.clamp(0.96, 1.02);
 
-            particle.energy > 0.0 && particle.health > 0.0 && rng.gen_bool(survival as f64)
+            let keep =
+                particle.energy > 0.0 && particle.health > 0.0 && rng.gen_bool(survival as f64);
+            if !keep {
+                removed_ids.extend(particle.entity_id);
+            }
+            keep
         });
+        for id in removed_ids {
+            if let Err(error) = self.lineage.death(self.age, id) {
+                self.protect_lineage(error);
+            }
+        }
 
         let density_particle_floor = 0usize;
 
@@ -1035,6 +1191,14 @@ impl App {
     }
 
     pub fn reset_particles(&mut self) {
+        self.reseed_particles();
+        self.save_all();
+    }
+
+    fn reseed_particles(&mut self) {
+        // A reseed starts a distinct simulation history, not a mass ecological death.
+        self.lineage = LineageLedger::default();
+        self.colony_history = ColonyHistory::default();
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age);
 
         self.particles.clear();
@@ -1049,7 +1213,9 @@ impl App {
         for i in 0..PARTICLE_COUNT {
             let tribe = Tribe::from_index(i % TRIBE_COUNT);
 
+            let entity_id = self.record_birth(0, None, None);
             self.particles.push(Particle {
+                entity_id,
                 x: rng.gen_range(-1.17..1.17),
                 y: rng.gen_range(-1.17..1.17),
                 vx: rng.gen_range(-0.020..0.020),
@@ -1083,7 +1249,6 @@ impl App {
         self.measure_matrix();
         self.push_event("particle field reseeded across full dish");
         self.push_event("trunk-root substrate reseeded from bottom band");
-        self.save_all();
     }
 
     fn reseed_extinction_remnant(&mut self) {
@@ -1097,7 +1262,9 @@ impl App {
         for i in 0..remnant_count {
             let tribe = Tribe::from_index(i % TRIBE_COUNT);
 
+            let entity_id = self.record_birth(self.age, None, None);
             self.particles.push(Particle {
+                entity_id,
                 x: rng.gen_range(-1.10..1.10),
                 y: rng.gen_range(-1.10..1.10),
                 vx: rng.gen_range(-0.018..0.018),
@@ -1139,14 +1306,17 @@ impl App {
         self.push_event("new trunk-root symbiote seed generated");
     }
     pub fn save_all(&mut self) {
-        if self.save_protection.is_some() {
-            return;
-        }
-        self.update_memory();
-
-        if let Err(error) = self.save_ecosystem().and_then(|()| self.memory.save()) {
+        if let Err(error) = self.save_on_exit() {
             self.push_event(&format!("Save failed: {error:#}"));
         }
+    }
+
+    pub fn save_on_exit(&mut self) -> anyhow::Result<()> {
+        if self.save_protection.is_some() {
+            return Ok(());
+        }
+        self.update_memory();
+        self.save_ecosystem()
     }
 
     fn reinforce_pattern_field_from_clusters(&mut self) {
@@ -1216,6 +1386,20 @@ impl App {
     }
 
     fn load_ecosystem() -> anyhow::Result<Option<Self>> {
+        if let Some(loaded) =
+            crate::archive_store::load(Path::new(CHRONICLE_PATH), Self::decode_chronicle)?
+        {
+            let protection = if loaded.warnings.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "Recovered {} without overwriting newer data: {}",
+                    loaded.source.display(),
+                    loaded.warnings.join("; ")
+                ))
+            };
+            return Ok(Some(Self::restore(loaded.value, protection)));
+        }
         let Some(state) = crate::persistence::load_legacy::<EcosystemState>(
             Path::new(ECOSYSTEM_PATH),
             Path::new(ECOSYSTEM_SCHEMA_PATH),
@@ -1225,17 +1409,123 @@ impl App {
             return Ok(None);
         };
         state.validate()?;
-        Ok(Some(Self {
+        Self::validate_lineage(&state)?;
+        Ok(Some(Self::restore(state, None)))
+    }
+
+    fn decode_chronicle(bytes: &[u8]) -> anyhow::Result<EcosystemState> {
+        let state: EcosystemState = crate::chronicle_schema::decode(bytes)?;
+        state.validate()?;
+        state
+            .smarticle_field
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing Smarticle snapshot"))?
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid Smarticle snapshot: {error}"))?;
+        state
+            .pattern_field
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing PatternField snapshot"))?
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid PatternField snapshot: {error}"))?;
+        state
+            .axiom_lattice
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing Axiom snapshot"))?
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid Axiom snapshot: {error}"))?;
+        Self::validate_lineage(&state)?;
+        if let Some(history) = &state.colony_history {
+            history.validate_snapshot()?;
+            anyhow::ensure!(
+                history
+                    .events()
+                    .back()
+                    .is_none_or(|event| event.tick <= state.age),
+                "colony census event beyond world tick"
+            );
+        }
+        Ok(state)
+    }
+
+    fn validate_lineage(state: &EcosystemState) -> anyhow::Result<()> {
+        if let Some(ledger) = &state.lineage {
+            ledger.validate_snapshot()?;
+            let ids: BTreeSet<_> = state.particles.iter().filter_map(|p| p.entity_id).collect();
+            anyhow::ensure!(
+                ids.len() == state.particles.len(),
+                "missing or duplicate particle identity"
+            );
+            anyhow::ensure!(
+                ledger.living_ids().eq(ids.iter().copied()),
+                "lineage roster differs from saved particles"
+            );
+            anyhow::ensure!(
+                ledger.events().back().is_none_or(|e| e.tick <= state.age),
+                "lineage event beyond world tick"
+            );
+        } else {
+            anyhow::ensure!(
+                state.particles.iter().all(|p| p.entity_id.is_none()),
+                "particle identity present without its lineage"
+            );
+        }
+        Ok(())
+    }
+
+    fn record_birth(
+        &mut self,
+        tick: u64,
+        parent: Option<EntityId>,
+        partner: Option<EntityId>,
+    ) -> Option<EntityId> {
+        let result = match (parent, partner) {
+            (Some(a), Some(b)) => self.lineage.recombine(tick, [a, b]),
+            (parent, None) => self.lineage.birth(tick, parent),
+            (None, Some(_)) => self.lineage.adopt(tick),
+        };
+        match result {
+            Ok(id) => Some(id),
+            Err(error) => {
+                self.protect_lineage(error);
+                None
+            }
+        }
+    }
+
+    fn protect_lineage(&mut self, error: crate::lineage::LineageError) {
+        self.save_protection = Some(format!("Lineage record rejected: {error}"));
+        self.push_event("Lineage error; prior archive protected");
+    }
+
+    fn restore(mut state: EcosystemState, save_protection: Option<String>) -> Self {
+        let lineage = state.lineage.take().unwrap_or_else(|| {
+            let mut ledger = LineageLedger::default();
+            for particle in &mut state.particles {
+                // Legacy saves have no evidence for birth time or parentage.
+                particle.entity_id = ledger.adopt(state.age).ok();
+            }
+            ledger
+        });
+        let mut app = Self {
             particles: state.particles,
             rules: state.rules,
             clusters: state.clusters,
             species_bank: state.species_bank,
             ecology: state.ecology,
             substrate: state.substrate,
-            smarticle_field: SmarticleField::from_seed(state.seed ^ state.age ^ 0x5A17_C1E5),
-            pattern_field: PatternField::new(96, 48, FieldConfig::default()),
-            axiom_lattice: AxiomLattice::new(state.seed ^ state.age ^ 0xA011_0C1C, 96, 48),
+            smarticle_field: state
+                .smarticle_field
+                .unwrap_or_else(|| SmarticleField::from_seed(state.seed ^ state.age ^ 0x5A17_C1E5)),
+            pattern_field: state
+                .pattern_field
+                .unwrap_or_else(|| PatternField::new(96, 48, FieldConfig::default())),
+            axiom_lattice: state
+                .axiom_lattice
+                .unwrap_or_else(|| AxiomLattice::new(state.seed ^ state.age ^ 0xA011_0C1C, 96, 48)),
             memory: state.memory,
+            lineage,
+            colony_history: state.colony_history.unwrap_or_default(),
             seed: state.seed,
             age: state.age,
             generation: state.generation,
@@ -1251,15 +1541,15 @@ impl App {
             matrix_pressure: 0.0,
             environment: state.environment,
             events: recent_events(state.events),
-            save_protection: None,
-        }))
+            save_protection,
+        };
+        app.measure();
+        app.measure_matrix();
+        app
     }
 
-    fn save_ecosystem(&self) -> anyhow::Result<()> {
-        fs::create_dir_all("memory")?;
-        fs::write(ECOSYSTEM_SCHEMA_PATH, ECOSYSTEM_SCHEMA_VERSION)?;
-
-        let state = EcosystemState {
+    fn snapshot(&self) -> EcosystemState {
+        EcosystemState {
             particles: self.particles.clone(),
             rules: self.rules,
             clusters: ClusterTracker {
@@ -1276,10 +1566,19 @@ impl App {
             tick_ms: self.observer.tick_ms(),
             environment: self.environment,
             events: self.events.iter().cloned().collect(),
-        };
+            smarticle_field: Some(self.smarticle_field.clone()),
+            pattern_field: Some(self.pattern_field.clone()),
+            axiom_lattice: Some(self.axiom_lattice.clone()),
+            lineage: Some(self.lineage.clone()),
+            colony_history: Some(self.colony_history.clone()),
+        }
+    }
 
-        fs::write(ECOSYSTEM_PATH, serde_json::to_string_pretty(&state)?)?;
-
+    fn save_ecosystem(&self) -> anyhow::Result<()> {
+        let bytes = crate::chronicle_schema::encode(&self.snapshot())?;
+        crate::archive_store::save(Path::new(CHRONICLE_PATH), &bytes, |bytes| {
+            Self::decode_chronicle(bytes).map(|_| ())
+        })?;
         Ok(())
     }
 
@@ -1598,6 +1897,19 @@ fn hash(seed: u64, x: usize, y: usize) -> usize {
     value ^ (value >> 16)
 }
 
+fn inherited_pair_genome(a: Genome, b: Genome) -> Genome {
+    Genome {
+        perception: (a.perception + b.perception) / 2.0,
+        hunger: (a.hunger + b.hunger) / 2.0,
+        bonding: (a.bonding + b.bonding) / 2.0,
+        volatility: (a.volatility + b.volatility) / 2.0,
+        orbit: (a.orbit + b.orbit) / 2.0,
+        membrane: (a.membrane + b.membrane) / 2.0,
+        metabolism: (a.metabolism + b.metabolism) / 2.0,
+        fertility: (a.fertility + b.fertility) / 2.0,
+    }
+}
+
 fn now_seed() -> u64 {
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -1618,6 +1930,7 @@ mod foundation_tests {
             clusters: HashMap::from([(11, Archetype::Reaper)]),
         };
         let mut particle = Particle {
+            entity_id: None,
             x: 0.0,
             y: 0.0,
             vx: 0.0,
@@ -1650,5 +1963,118 @@ mod foundation_tests {
             lookup.for_particle(&particle),
             Some(Archetype::Harvester)
         ));
+    }
+}
+
+#[cfg(test)]
+mod chronicle_tests {
+    use super::*;
+
+    fn deterministic_fixture(seed: u64) -> App {
+        App::seeded(
+            seed,
+            MemoryBank::new(seed),
+            Some("test does not write saves".to_string()),
+        )
+    }
+
+    #[test]
+    fn equal_seeds_initialize_equal_worlds() {
+        let a = deterministic_fixture(5701);
+        let b = deterministic_fixture(5701);
+        let other = deterministic_fixture(5702);
+        let snapshot = |app: &App| crate::chronicle_schema::encode(&app.snapshot()).unwrap();
+        assert_eq!(snapshot(&a), snapshot(&b));
+        assert_ne!(snapshot(&a), snapshot(&other));
+    }
+
+    #[test]
+    fn modern_snapshots_keep_full_fields_and_continue_for_fixed_ticks() {
+        let mut uninterrupted = deterministic_fixture(5701);
+        for _ in 0..24 {
+            uninterrupted.step();
+        }
+        let encoded = crate::chronicle_schema::encode(&uninterrupted.snapshot()).unwrap();
+        let mut resumed = App::restore(
+            App::decode_chronicle(&encoded).unwrap(),
+            Some("test does not write saves".to_string()),
+        );
+        assert_eq!(
+            encoded,
+            crate::chronicle_schema::encode(&resumed.snapshot()).unwrap()
+        );
+
+        for _ in 0..52 {
+            uninterrupted.step();
+            resumed.step();
+        }
+
+        assert_eq!(
+            crate::chronicle_schema::encode(&uninterrupted.snapshot()).unwrap(),
+            crate::chronicle_schema::encode(&resumed.snapshot()).unwrap()
+        );
+    }
+
+    #[test]
+    fn actual_reproduction_and_selection_update_the_saved_roster() {
+        use crate::lineage::LineageEventKind;
+        let mut world = deterministic_fixture(433);
+        world.age = 704;
+        for (index, particle) in world.particles.iter_mut().enumerate() {
+            particle.age = 500;
+            particle.x = 0.0;
+            particle.y = 0.0;
+            particle.energy = 190.0;
+            particle.health = 98.0;
+            particle.species_id = Some((index % 2 + 1) as u64);
+        }
+        let removed_id = world.particles[0].entity_id.unwrap();
+        world.particles[0].energy = 0.0;
+        world.native_reproduction();
+        assert!(world
+            .lineage
+            .events()
+            .iter()
+            .any(|e| matches!(e.kind, LineageEventKind::Recombination { .. })));
+        assert!(world
+            .lineage
+            .events()
+            .iter()
+            .any(|e| e.entity == removed_id && e.kind == LineageEventKind::Death));
+        assert!(!world.lineage.is_alive(removed_id));
+        assert!(App::decode_chronicle(
+            &crate::chronicle_schema::encode(&world.snapshot()).unwrap()
+        )
+        .is_ok());
+    }
+
+    #[test]
+    fn legacy_records_migrate_but_current_snapshots_must_have_every_field() {
+        let original = deterministic_fixture(9);
+        let mut legacy = serde_json::to_value(original.snapshot()).unwrap();
+        let map = legacy.as_object_mut().unwrap();
+        map.remove("smarticle_field");
+        map.remove("pattern_field");
+        map.remove("axiom_lattice");
+        map.remove("lineage");
+        for particle in map.get_mut("particles").unwrap().as_array_mut().unwrap() {
+            particle.as_object_mut().unwrap().remove("entity_id");
+        }
+        let legacy_state: EcosystemState = serde_json::from_value(legacy).unwrap();
+        legacy_state.validate().unwrap();
+        let invalid_modern = crate::chronicle_schema::encode(&legacy_state).unwrap();
+        assert!(App::decode_chronicle(&invalid_modern).is_err());
+        let migrated = App::restore(legacy_state, None);
+        assert_eq!(migrated.seed, 9);
+        assert_eq!(migrated.particles.len(), original.particles.len());
+        assert!(migrated
+            .lineage
+            .events()
+            .iter()
+            .all(|event| event.kind == crate::lineage::LineageEventKind::Adopted));
+        assert!(App::decode_chronicle(
+            &crate::chronicle_schema::encode(&migrated.snapshot()).unwrap()
+        )
+        .is_ok());
     }
 }

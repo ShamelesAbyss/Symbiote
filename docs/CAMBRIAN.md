@@ -1,6 +1,6 @@
 # Operation Cambrian Ascension | engineering ledger
 
-## I · Foundation (in progress)
+## I · Foundation (complete)
 
 Baseline reconciled 2026-12-11: `b4b937770f8a18091d2172aaba77fc37dd0ccb21` on `main`, package 0.21.0. Rust 1.100.1 x86-64 Linux: formatting and compilation passed; baseline had zero explicit tests. Strict Clippy exited 101 with inherited diagnostics. The new Linux/Windows workflow runs formatting, Clippy, locked tests and optimized compilation, and checks memorial byte parity and original branding.
 
@@ -29,4 +29,22 @@ Linux and Windows both stopped in Clippy before tests: it denied two identical a
 
 ### Foundation closure candidate
 
-The follow-up separates observer controls from World/App coordination, bounds persisted note tails, adds pre-/post-step numeric recovery tests, and runs a real Linux terminal smoke test in CI. See [the module and dependency audit](FOUNDATION.md). Keep the result marked in progress until the exact candidate passes Linux and Windows. Chronicle is next: versioned archives and transaction/replay evidence, not a rebrand or release.
+The follow-up separates observer controls from World/App coordination, bounds persisted note tails, adds pre-/post-step numeric recovery tests, and runs a real Linux terminal smoke test in CI. See [the module and dependency audit](FOUNDATION.md). The exact candidate passed push and PR CI on Windows and Linux: 16 tests, formatting, Clippy and optimized builds. Linux also passed the terminal integration. Merged as `9ac16bc2dbcf5dda5ba15dff2c0f50e356eea677`. Strict lint remains a release gate, not a claim for this checkpoint. Chronicle is next: versioned archives and transaction/replay evidence, not a rebrand or release.
+
+## II · Chronicle (in progress)
+
+Start from `9ac16bc`. Current saves keep the legacy pair untouched when invalid, but legacy writes are not crash-recoverable and reconstruct three transient fields. The first Chronicle slice must add independently validated generations and a version discriminator, preserve legacy worlds without overwriting them during migration, and cover full field snapshots in tests. Continue with seeded replay, named archives/export and stable organism identity after that storage baseline works. No release or reproducibility claim until the tests establish it.
+
+### Chronicle checkpoint 1 · format, recovery, and seeded replay
+
+- New version-2 JSON archives include the original world data plus PatternField cells/configuration, both Axiom Lattice buffers/history, and all Smarticle rules. Older v1 data is read only when no new generation exists; the legacy state and marker are not overwritten. Unknown versions fail closed.
+- A complete generation is validated and synced before publication; the current and previous generations are retained. If the newest save is corrupt, the prior valid save can be opened in a save-protected session; no automatic overwrite. The filesystem must support local hard links. Directory syncing is explicitly applied on Unix; this is not a power-loss guarantee for every Windows/filesystem combination.
+- Linux tests cover 52 additional steps of save/resume equivalence for one test seed, matching initial states for equal seeds, and reconstruction of missing legacy fields. This does not certify cross-platform bitwise replay or very long simulations.
+- Named archives, export/import, stable organism IDs, and explicit life-event ancestry remain in scope for later Chronicle checkpoints. No release.
+\n### Chronicle checkpoint 2 · named archive commands\n\nThe Windows/Linux binary now exposes `archive list`, `archive save NAME`, `archive open NAME`, `archive import NAME SOURCE`, `archive export NAME DESTINATION` and read-only `--seed U64`. A named or seeded session never replaces the default world. Validated imports and exports refuse existing destinations; labelling is restricted to bounded lowercase ASCII names. Local Linux: 33 tests and real terminal save, export, no-overwrite, re-import and protected restore passed. No release.\n
+
+### Chronicle closure candidate · measured histories
+
+The active world assigns stable particle IDs within each world history. Older snapshots without an identity register existing particles as adopted, without claiming birth time or parents. Recorded births, observed genome changes in offspring, recombination (parents survive), and selection deaths have explicit entity IDs. Colony division/merger events are a separate census of actual overlapping surviving member IDs, with a two-member and 25%-of-each-side evidence threshold. Species extinction events record the existing explicit active-to-extinct transition, which is a model status, not proof of biological extinction. No count-only or spatial-proximity lineage is asserted. Histories retain bounded tails and expose dropped-event counts. Manual world reset begins a new history.
+
+Use `symbiote archive history [NAME]` for JSON history of the current or named snapshot. Seeded and named viewing sessions are non-saving. Linux local closure candidate: 42 Rust tests, Clippy, optimized build, and full terminal smoke including archive round-trip, overwrite refusal and history output. Cross-platform CI must pass before Chronicle is counted complete.

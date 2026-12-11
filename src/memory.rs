@@ -1,5 +1,4 @@
 use crate::density::{DensityConfig, DensityPressure, DensitySnapshot};
-use anyhow::Result;
 use serde::{de, Deserialize, Deserializer, Serialize};
 use std::{collections::VecDeque, fmt, fs, path::Path};
 
@@ -244,12 +243,6 @@ impl MemoryBank {
         }
 
         Self::new(seed)
-    }
-
-    pub fn save(&self) -> Result<()> {
-        fs::create_dir_all("memory")?;
-        fs::write(MEMORY_PATH, serde_json::to_string_pretty(self)?)?;
-        Ok(())
     }
 
     pub fn note(&mut self, text: String) {
