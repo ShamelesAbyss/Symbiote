@@ -11,6 +11,7 @@ mod field;
 mod life;
 mod lineage;
 mod memory;
+mod morphology;
 mod named_archives;
 mod observer;
 mod pacing;
@@ -78,6 +79,10 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
                         KeyCode::Char(' ') => {
                             app.observer.toggle_pause();
                             pace.reset_step_clock(Instant::now());
+                        }
+                        KeyCode::Char('m') if key.kind == KeyEventKind::Press => {
+                            app.set_morphology_enabled(!app.morphology_enabled());
+                            pace.invalidate();
                         }
                         KeyCode::Char('r') => app.reset_particles(),
                         KeyCode::Char('n') => app.randomize_world(),

@@ -4,6 +4,7 @@ use crate::{
     automata::{CellKind, CellularAutomata, SignalKind},
     ecology::{Ecology, ZoneKind},
     field::PatternField,
+    morphology::MorphologyRole,
     particle::{Genome, Particle, RareTrait, Tribe},
     species::{derive_archetype, Archetype},
     tree::TreeForces,
@@ -177,6 +178,7 @@ pub fn step_particles(
         substrate,
         pattern_field,
         archetypes,
+        &[],
         true,
     )
 }
@@ -199,7 +201,34 @@ pub fn step_particles_reference(
         substrate,
         pattern_field,
         archetypes,
+        &[],
         false,
+    )
+}
+
+/// Roles come from physically bonded cells in particle order; solitary cells receive no benefit.
+pub(crate) fn step_particles_with_morphology(
+    particles: &mut [Particle],
+    rules: &RuleMatrix,
+    env: Environment,
+    ecology: &Ecology,
+    substrate: &mut CellularAutomata,
+    pattern_field: &PatternField,
+    archetypes: &[Option<Archetype>],
+    roles: &[Option<MorphologyRole>],
+    use_grid: bool,
+) -> StepReport {
+    debug_assert_eq!(roles.len(), particles.len());
+    step_particles_impl(
+        particles,
+        rules,
+        env,
+        ecology,
+        substrate,
+        pattern_field,
+        archetypes,
+        roles,
+        use_grid,
     )
 }
 
@@ -211,6 +240,7 @@ fn step_particles_impl(
     substrate: &mut CellularAutomata,
     pattern_field: &PatternField,
     archetypes: &[Option<Archetype>],
+    roles: &[Option<MorphologyRole>],
     use_grid: bool,
 ) -> StepReport {
     let mut recovered_particles = 0;
@@ -616,6 +646,7 @@ fn step_particles_impl(
             archetype,
             low_substrate,
             harvester_overgrowth,
+            roles.get(idx).copied().flatten() == Some(MorphologyRole::Tip),
         );
         deposit_behavior_signal(
             particle,
@@ -808,9 +839,17 @@ fn step_particles_impl(
     for (idx, amount) in damage.into_iter().enumerate() {
         if amount > 0.0 {
             if let Some(particle) = particles.get_mut(idx) {
-                particle.health -= amount;
-                particle.energy -= amount * 1.4;
-                particle.mass = (particle.mass - amount * 0.002).clamp(0.45, 7.0);
+                let incoming =
+                    if roles.get(idx).copied().flatten() == Some(MorphologyRole::Membrane) {
+                        defend_membrane(amount, &mut particle.energy)
+                    } else {
+                        amount
+                    };
+                particle.health -= incoming;
+                // Unlike unshielded tissue, the activated membrane pays explicitly for the
+                // blocked portion. Total energetic cost increases even when health loss falls.
+                particle.energy -= incoming * 1.4;
+                particle.mass = (particle.mass - incoming * 0.002).clamp(0.45, 7.0);
             }
         }
     }
@@ -1832,6 +1871,14 @@ fn predator_factor(a: Tribe, b: Tribe, archetype: Option<Archetype>) -> f32 {
     }
 }
 
+fn defend_membrane(incoming: f32, energy: &mut f32) -> f32 {
+    let blocked = (incoming * 0.35)
+        .min(2.0)
+        .min((*energy - 12.0).max(0.0) / 2.0);
+    *energy -= blocked * 2.0;
+    incoming - blocked
+}
+
 fn apply_substrate(
     particle: &mut Particle,
     substrate: &mut CellularAutomata,
@@ -1839,6 +1886,7 @@ fn apply_substrate(
     archetype: Option<Archetype>,
     low_substrate: bool,
     harvester_overgrowth: bool,
+    bonded_tip: bool,
 ) -> usize {
     let kind = substrate.influence_at(particle.x, particle.y);
     let mut consumed = 0usize;
@@ -1889,7 +1937,7 @@ fn apply_substrate(
         return consumed;
     }
 
-    if is_harvester && kind != CellKind::Empty {
+    if (is_harvester || bonded_tip) && kind != CellKind::Empty {
         let protected_regeneration =
             matches!(kind, CellKind::Dead | CellKind::Nutrient | CellKind::Spore);
 
@@ -1904,7 +1952,13 @@ fn apply_substrate(
             return consumed;
         }
 
-        let power = if particle.rare_trait == RareTrait::Devourer {
+        let power = if !is_harvester {
+            if low_substrate {
+                16.0
+            } else {
+                22.0
+            }
+        } else if particle.rare_trait == RareTrait::Devourer {
             if low_substrate {
                 44.0
             } else {
@@ -1921,7 +1975,13 @@ fn apply_substrate(
         if let Some(eaten) = substrate.consume_at(particle.x, particle.y, power, compost) {
             let gain = eaten.food_value();
 
-            let gain_mult = if particle.rare_trait == RareTrait::Devourer {
+            let gain_mult = if !is_harvester {
+                if low_substrate {
+                    0.42
+                } else {
+                    0.54
+                }
+            } else if particle.rare_trait == RareTrait::Devourer {
                 if low_substrate {
                     0.86
                 } else {
@@ -2901,5 +2961,98 @@ mod foundation_tests {
 
         indexed[0].x = 1.7;
         assert!(ParticleGrid::new(&indexed).is_none());
+    }
+}
+
+#[cfg(test)]
+mod morphology_physiology_tests {
+    use super::*;
+
+    #[test]
+    fn membrane_buys_partial_defense_but_cannot_overdraw_its_budget() {
+        let mut ready = 20.0;
+        let damage = defend_membrane(4.0, &mut ready);
+        assert!((damage - 2.6).abs() < 1.0e-5);
+        assert!((ready - 17.2).abs() < 1.0e-5);
+        // After ordinary injury cost the membrane still spends more than unshielded tissue.
+        assert!(ready - damage * 1.4 < 20.0 - 4.0 * 1.4);
+
+        let mut low = 13.0;
+        assert_eq!(defend_membrane(8.0, &mut low), 7.5);
+        assert_eq!(low, 12.0);
+
+        let mut exhausted = 0.0;
+        assert_eq!(defend_membrane(8.0, &mut exhausted), 8.0);
+        assert_eq!(exhausted, 0.0);
+    }
+
+    #[test]
+    fn feeding_tip_must_consume_real_unprotected_substrate() {
+        let app = crate::app::App::seeded_session(53);
+        let mut particle = app.particles[0];
+        particle.x = 0.0;
+        particle.y = 0.0;
+        particle.rare_trait = RareTrait::None;
+        let field = PatternField::new(96, 48, crate::field::FieldConfig::default());
+        let mut substrate = CellularAutomata::new(72, 64, 36);
+        substrate.cells.fill(Default::default());
+        let center = substrate.width * (substrate.height / 2) + substrate.width / 2;
+        substrate.cells[center].kind = CellKind::Life;
+        substrate.cells[center].energy = 35.0;
+
+        let starting_energy = particle.energy;
+        assert_eq!(
+            apply_substrate(
+                &mut particle,
+                &mut substrate,
+                &field,
+                None,
+                false,
+                false,
+                false
+            ),
+            0
+        );
+        assert_eq!(substrate.cells[center].kind, CellKind::Life);
+        assert_eq!(
+            apply_substrate(
+                &mut particle,
+                &mut substrate,
+                &field,
+                None,
+                false,
+                false,
+                true
+            ),
+            1
+        );
+        assert_eq!(substrate.cells[center].kind, CellKind::Dead);
+        assert!(particle.energy > starting_energy);
+        assert_eq!(
+            apply_substrate(
+                &mut particle,
+                &mut substrate,
+                &field,
+                None,
+                false,
+                false,
+                true
+            ),
+            0
+        );
+        substrate.cells[center].kind = CellKind::Root;
+        assert_eq!(
+            apply_substrate(
+                &mut particle,
+                &mut substrate,
+                &field,
+                None,
+                false,
+                false,
+                true
+            ),
+            0
+        );
+        assert_eq!(substrate.cells[center].kind, CellKind::Root);
     }
 }

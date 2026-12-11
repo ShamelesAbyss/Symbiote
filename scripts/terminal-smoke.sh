@@ -53,3 +53,26 @@ test "${after[*]}" = "${generations[*]}"
 cmp expected-corrupt.json "${generations[1]}"
 cmp expected-previous.json "${generations[0]}"
 echo "Terminal launch, clean exit, Chronicle resume, and corrupt-generation preservation passed."
+
+# A distinct disposable world: morphology must opt in and survive a real quit/reopen.
+mkdir morphology-world
+cd morphology-world
+(
+  sleep 1
+  printf m
+  sleep 1
+  printf q
+) | timeout 15s script --quiet --return --flush \
+  --command 'stty rows 34 cols 118; exec "$SYMBIOTE_SMOKE_BIN"' enabled.log >/dev/null
+grep -aqF 'm morphology OFF' enabled.log
+grep -aqF $'\033[?1049l' enabled.log
+launch morph-resume.log
+grep -aqF 'm ON | ' morph-resume.log
+if grep -aqF 'save protected' morph-resume.log; then
+  echo "An opt-in morphology world failed to resume" >&2
+  exit 1
+fi
+"$SYMBIOTE_SMOKE_BIN" archive save morphology-world
+"$SYMBIOTE_SMOKE_BIN" archive export morphology-world morphology.json
+grep -q '"version":3' morphology.json
+echo "Morphology opt-in, save, reopen, and archive export passed."

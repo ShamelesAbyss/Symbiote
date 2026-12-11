@@ -9,6 +9,7 @@ use crate::{
     life::AxiomLattice,
     lineage::{EntityId, LineageLedger},
     memory::MemoryBank,
+    morphology::{Morphology, MorphologyInput, MorphologyRole},
     particle::{Genome, Particle, RareTrait, Tribe},
     pattern::{PatternKind, PatternMotion, PatternSignature},
     sim::{
@@ -111,6 +112,20 @@ impl ArchetypeLookup {
     }
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct MorphologyState {
+    enabled: bool,
+    graph: Morphology,
+}
+
+fn deserialize_morphology<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<MorphologyState>, D::Error> {
+    // Missing is legal in v2; an explicit null is not a graph in any version.
+    MorphologyState::deserialize(deserializer).map(Some)
+}
+
 #[derive(Serialize, Deserialize)]
 struct EcosystemState {
     particles: Vec<Particle>,
@@ -136,6 +151,18 @@ struct EcosystemState {
     lineage: Option<LineageLedger>,
     #[serde(default)]
     colony_history: Option<ColonyHistory>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_morphology"
+    )]
+    morphology: Option<MorphologyState>,
+}
+
+impl crate::chronicle_schema::ArchiveState for EcosystemState {
+    fn has_morphology(&self) -> bool {
+        self.morphology.is_some()
+    }
 }
 
 impl EcosystemState {
@@ -222,6 +249,7 @@ pub struct App {
     pub memory: MemoryBank,
     lineage: LineageLedger,
     colony_history: ColonyHistory,
+    morphology: Option<MorphologyState>,
     pub seed: u64,
     pub age: u64,
     pub generation: u64,
@@ -343,6 +371,7 @@ impl App {
             memory,
             lineage: LineageLedger::default(),
             colony_history: ColonyHistory::default(),
+            morphology: None,
             seed,
             age: 0,
             generation: 0,
@@ -388,6 +417,72 @@ impl App {
             .fold(0xcbf29ce484222325u64, |hash, byte| {
                 (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3)
             }))
+    }
+
+    pub fn morphology_enabled(&self) -> bool {
+        self.morphology.as_ref().is_some_and(|m| m.enabled)
+    }
+
+    pub fn set_morphology_enabled(&mut self, enabled: bool) {
+        if let Some(m) = &mut self.morphology {
+            m.enabled = enabled;
+        } else if enabled {
+            self.morphology = Some(MorphologyState {
+                enabled,
+                graph: Morphology::default(),
+            });
+        }
+    }
+
+    pub fn morphology_stats(&self) -> (usize, usize) {
+        self.morphology.as_ref().map_or((0, 0), |m| {
+            let stats = m.graph.stats();
+            (stats.bonds, stats.differentiated)
+        })
+    }
+
+    pub fn morphology_bonds(&self) -> &[crate::morphology::MorphologyBond] {
+        self.morphology
+            .as_ref()
+            .filter(|m| m.enabled)
+            .map_or(&[], |m| m.graph.bonds())
+    }
+
+    fn step_morphology(&mut self) {
+        let Some(m) = self.morphology.as_mut().filter(|m| m.enabled) else {
+            return;
+        };
+        let inputs: Vec<_> = self
+            .particles
+            .iter()
+            .filter_map(|p| {
+                Some(MorphologyInput {
+                    id: p.entity_id?,
+                    x: p.x,
+                    y: p.y,
+                    energy: p.energy,
+                })
+            })
+            .collect();
+        let step = match m.graph.advance(&inputs) {
+            Ok(step) => step,
+            Err(error) => {
+                m.enabled = false;
+                self.push_event(&format!("Morphology paused; graph kept: {error}"));
+                return;
+            }
+        };
+        let effects: BTreeMap<_, _> = step.effects.into_iter().map(|e| (e.id, e)).collect();
+        for particle in &mut self.particles {
+            if let Some(effect) = particle.entity_id.and_then(|id| effects.get(&id)) {
+                particle.vx += effect.dvx;
+                particle.vy += effect.dvy;
+                // The normal kernel caps energy at 160 before damage, which may take it
+                // negative. The graph uses real balances/headroom, not a clamped baseline.
+                // No extra per-particle clamp here: it would mint or discard transferred energy.
+                particle.energy += effect.energy_delta;
+            }
+        }
     }
 
     pub fn step(&mut self) {
@@ -447,18 +542,43 @@ impl App {
         } else {
             step_particles
         };
-        let report = kernel(
-            &mut self.particles,
-            &self.rules,
-            self.environment,
-            &self.ecology,
-            &mut self.substrate,
-            &self.pattern_field,
-            &archetype_lookup,
-        );
+        let roles: Option<Vec<_>> = self.morphology.as_ref().filter(|m| m.enabled).map(|m| {
+            let bonded = m.graph.bonded_roles();
+            self.particles
+                .iter()
+                .map(|p| p.entity_id.and_then(|id| bonded.get(&id).copied()))
+                .collect()
+        });
+        let report = if let Some(roles) = roles
+            .as_ref()
+            .filter(|roles| roles.iter().any(Option::is_some))
+        {
+            crate::sim::step_particles_with_morphology(
+                &mut self.particles,
+                &self.rules,
+                self.environment,
+                &self.ecology,
+                &mut self.substrate,
+                &self.pattern_field,
+                &archetype_lookup,
+                roles,
+                !reference,
+            )
+        } else {
+            kernel(
+                &mut self.particles,
+                &self.rules,
+                self.environment,
+                &self.ecology,
+                &mut self.substrate,
+                &self.pattern_field,
+                &archetype_lookup,
+            )
+        };
         if let (Some(elapsed), Some(started)) = (particle_phase, particle_started) {
             *elapsed = started.elapsed();
         }
+        self.step_morphology();
 
         if self.age < DISPERSAL_WARMUP_TICKS {
             self.apply_early_dispersal();
@@ -690,6 +810,11 @@ impl App {
 
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age ^ self.generation);
         let snapshot = self.particles.clone();
+        let bonded = self
+            .morphology
+            .as_ref()
+            .filter(|m| m.enabled)
+            .map(|m| m.graph.bonded_roles());
 
         let mut children: Vec<Particle> = Vec::new();
 
@@ -741,6 +866,14 @@ impl App {
 
             let threshold = 118.0 - parent.genome.fertility * 11.5 - clustered_bonus * 14.0
                 + adaptive_fertility_drag;
+            let threshold = match parent
+                .entity_id
+                .and_then(|id| bonded.as_ref()?.get(&id).copied())
+            {
+                Some(MorphologyRole::Tip) => threshold - 3.0,
+                Some(MorphologyRole::Scaffold | MorphologyRole::Membrane) => threshold + 2.0,
+                _ => threshold,
+            };
 
             if parent.energy < threshold || parent.health < 48.0 || parent.age < 220 {
                 continue;
@@ -871,6 +1004,17 @@ impl App {
                 maybe_partner.and_then(|p| p.entity_id),
             );
             if let Some(id) = child.entity_id {
+                if let Some(morphology) = self.morphology.as_mut().filter(|m| m.enabled) {
+                    let mutation_seed = self.seed ^ self.age.rotate_left(17) ^ id.get();
+                    let inherited = parent.entity_id.is_some_and(|parent_id| {
+                        morphology.graph.inherit(id, parent_id, mutation_seed)
+                    });
+                    if !inherited {
+                        if let Some(partner_id) = maybe_partner.and_then(|p| p.entity_id) {
+                            morphology.graph.inherit(id, partner_id, mutation_seed);
+                        }
+                    }
+                }
                 // Compare against the pre-mutation inherited genome, not just parent identity.
                 let baseline = if let Some(partner) = maybe_partner {
                     inherited_pair_genome(parent.genome, partner.genome)
@@ -963,6 +1107,12 @@ impl App {
             }
             keep
         });
+        if !removed_ids.is_empty() {
+            if let Some(m) = &mut self.morphology {
+                let living: Vec<_> = self.particles.iter().filter_map(|p| p.entity_id).collect();
+                m.graph.retain_living(&living);
+            }
+        }
         for id in removed_ids {
             if let Err(error) = self.lineage.death(self.age, id) {
                 self.protect_lineage(error);
@@ -1239,6 +1389,12 @@ impl App {
         // A reseed starts a distinct simulation history, not a mass ecological death.
         self.lineage = LineageLedger::default();
         self.colony_history = ColonyHistory::default();
+        // Reset graph identity before the lineage allocator can reuse IDs. Keep only
+        // a currently enabled preference for the new world; paused old history is gone.
+        self.morphology = self.morphology_enabled().then(|| MorphologyState {
+            enabled: true,
+            graph: Morphology::default(),
+        });
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age);
 
         self.particles.clear();
@@ -1449,6 +1605,10 @@ impl App {
             return Ok(None);
         };
         state.validate()?;
+        anyhow::ensure!(
+            state.morphology.is_none(),
+            "unexpected morphology in legacy archive"
+        );
         Self::validate_lineage(&state)?;
         Ok(Some(Self::restore(state, None)))
     }
@@ -1475,6 +1635,20 @@ impl App {
             .validate_snapshot()
             .map_err(|error| anyhow::anyhow!("invalid Axiom snapshot: {error}"))?;
         Self::validate_lineage(&state)?;
+        if let Some(morphology) = &state.morphology {
+            morphology
+                .graph
+                .validate_snapshot()
+                .map_err(|error| anyhow::anyhow!("invalid Morphology snapshot: {error}"))?;
+            let lineage = state
+                .lineage
+                .as_ref()
+                .ok_or_else(|| anyhow::anyhow!("morphology snapshot requires stable lineage"))?;
+            anyhow::ensure!(
+                morphology.graph.entity_ids().all(|id| lineage.is_alive(id)),
+                "morphology roster contains nonliving entity"
+            );
+        }
         if let Some(history) = &state.colony_history {
             history.validate_snapshot()?;
             anyhow::ensure!(
@@ -1566,6 +1740,7 @@ impl App {
             memory: state.memory,
             lineage,
             colony_history: state.colony_history.unwrap_or_default(),
+            morphology: state.morphology,
             seed: state.seed,
             age: state.age,
             generation: state.generation,
@@ -1611,6 +1786,7 @@ impl App {
             axiom_lattice: Some(self.axiom_lattice.clone()),
             lineage: Some(self.lineage.clone()),
             colony_history: Some(self.colony_history.clone()),
+            morphology: self.morphology.clone(),
         }
     }
 
@@ -2056,6 +2232,121 @@ mod chronicle_tests {
     }
 
     #[test]
+    fn dormant_world_retains_v2_fingerprint() {
+        let mut world = deterministic_fixture(5701);
+        world.set_morphology_enabled(false);
+        for _ in 0..88 {
+            world.step();
+        }
+        let bytes = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        assert!(
+            bytes.starts_with(br#"{"format":"symbiote-ecosystem","version":2,"state":"#.as_slice())
+        );
+        assert!(
+            serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["state"]
+                .get("morphology")
+                .is_none()
+        );
+        assert_eq!(world.benchmark_fingerprint().unwrap(), 0x0e3f9f03486ea24a);
+        assert!(App::decode_chronicle(&bytes).is_ok());
+    }
+
+    fn bonded_world() -> App {
+        let mut world = App::benchmark_world(187, 8);
+        world.age = DISPERSAL_WARMUP_TICKS;
+        for (i, p) in world.particles.iter_mut().enumerate() {
+            p.x = i as f32 * 0.014;
+            p.y = 0.0;
+            p.vx = 0.0;
+            p.vy = 0.0;
+            p.energy = 60.0 + i as f32 * 10.0;
+        }
+        world.set_morphology_enabled(true);
+        world.step();
+        assert!(world.morphology_stats().0 > 0);
+        assert_eq!(world.morphology_bonds().len(), world.morphology_stats().0);
+        world
+    }
+
+    #[test]
+    fn enabled_app_tick_archives_graph_and_continues_identically() {
+        let mut world = bonded_world();
+        let bytes = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let mut value: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(value["version"], 3);
+        value["version"] = 2.into();
+        assert!(App::verify_archive(&serde_json::to_vec(&value).unwrap()).is_err());
+        let mut restored = App::open_archive_bytes(&bytes).unwrap();
+        assert!(restored.morphology_enabled());
+        assert_eq!(restored.morphology_stats(), world.morphology_stats());
+        let mut control = App::open_archive_bytes(&bytes).unwrap();
+        control.set_morphology_enabled(false);
+        world.step();
+        restored.step();
+        control.step();
+        assert!(world
+            .particles
+            .iter()
+            .zip(&control.particles)
+            .any(|(a, b)| { (a.vx, a.vy, a.energy) != (b.vx, b.vy, b.energy) }));
+        for _ in 0..19 {
+            world.step();
+            restored.step();
+        }
+        assert_eq!(
+            crate::chronicle_schema::encode(&world.snapshot()).unwrap(),
+            crate::chronicle_schema::encode(&restored.snapshot()).unwrap()
+        );
+    }
+
+    #[test]
+    fn paused_graph_survives_archive_and_prunes_deaths_then_resets_on_reseed() {
+        let mut world = bonded_world();
+        world.set_morphology_enabled(false);
+        assert!(world.morphology_bonds().is_empty());
+        let dead = world.particles[0].entity_id.unwrap();
+        let mut stale = world.snapshot();
+        stale.particles.remove(0);
+        stale
+            .lineage
+            .as_mut()
+            .unwrap()
+            .death(world.age, dead)
+            .unwrap();
+        let stale_bytes = crate::chronicle_schema::encode(&stale).unwrap();
+        assert!(App::verify_archive(&stale_bytes)
+            .unwrap_err()
+            .to_string()
+            .contains("morphology roster contains nonliving entity"));
+        world.particles[0].energy = 0.0;
+        world.apply_selection_pressure(&mut StdRng::seed_from_u64(7));
+        assert!(!world
+            .morphology
+            .as_ref()
+            .unwrap()
+            .graph
+            .entity_ids()
+            .any(|id| id == dead));
+        let bytes = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let mut restored = App::open_archive_bytes(&bytes).unwrap();
+        assert!(!restored.morphology_enabled());
+        assert!(restored.morphology.is_some());
+        assert_eq!(restored.morphology_stats(), world.morphology_stats());
+        restored.set_morphology_enabled(true);
+        restored.reseed_particle_count(8);
+        assert!(restored.morphology_enabled());
+        assert_eq!(restored.morphology_stats(), (0, 0));
+        assert!(restored
+            .morphology
+            .as_ref()
+            .unwrap()
+            .graph
+            .entity_ids()
+            .next()
+            .is_none());
+    }
+
+    #[test]
     fn actual_reproduction_and_selection_update_the_saved_roster() {
         use crate::lineage::LineageEventKind;
         let mut world = deterministic_fixture(433);
@@ -2139,5 +2430,45 @@ mod velocity_oracle {
                 "complete archive differs for seed {seed}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod morphology_runtime_tests {
+    use super::*;
+
+    #[test]
+    fn opt_in_graph_runs_across_reproduction_censuses_and_remains_archivable() {
+        for seed in [5701, 8702, 9917] {
+            let mut app = App::benchmark_world(seed, 96);
+            app.set_morphology_enabled(true);
+            let mut saw_bonds = false;
+            for _ in 0..520 {
+                app.step();
+                saw_bonds |= !app.morphology_bonds().is_empty();
+                assert!(app.morphology_enabled(), "invalid graph in seed {seed}");
+                assert!(app.save_protection.as_deref() == Some("Read-only seeded session"));
+            }
+            assert!(saw_bonds, "no bonded bodies in seed {seed}");
+            let bytes = crate::chronicle_schema::encode(&app.snapshot()).unwrap();
+            App::verify_archive(&bytes).unwrap();
+        }
+    }
+
+    #[test]
+    fn active_morphology_grid_keeps_reference_results() {
+        let mut indexed = App::benchmark_world(5701, 160);
+        let mut reference = App::benchmark_world(5701, 160);
+        indexed.set_morphology_enabled(true);
+        reference.set_morphology_enabled(true);
+        for _ in 0..60 {
+            indexed.measured_step(false);
+            reference.measured_step(true);
+        }
+        assert!(indexed.morphology_stats().0 > 0);
+        assert_eq!(
+            indexed.benchmark_fingerprint().unwrap(),
+            reference.benchmark_fingerprint().unwrap()
+        );
     }
 }
