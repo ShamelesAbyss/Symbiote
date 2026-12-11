@@ -22,6 +22,8 @@ mod render;
 mod sim;
 mod smarticles;
 mod species;
+mod symbiosis;
+mod symbiosis_field;
 mod terminal_session;
 mod tree;
 mod velocity_profile;
@@ -82,6 +84,10 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
                         }
                         KeyCode::Char('m') if key.kind == KeyEventKind::Press => {
                             app.set_morphology_enabled(!app.morphology_enabled());
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('s') if key.kind == KeyEventKind::Press => {
+                            app.set_symbiosis_enabled(!app.symbiosis_enabled());
                             pace.invalidate();
                         }
                         KeyCode::Char('r') => app.reset_particles(),
