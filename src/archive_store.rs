@@ -4,7 +4,7 @@
 use anyhow::{anyhow, bail, Context, Result};
 use std::{
     fs::{self, OpenOptions},
-    io::{ErrorKind, Write},
+    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
@@ -12,6 +12,7 @@ use std::{
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const KEEP_GENERATIONS: usize = 2;
+const MAX_SAVE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct Loaded<T> {
     pub value: T,
@@ -88,7 +89,18 @@ fn read<T>(path: &Path, decode: &impl Fn(&[u8]) -> Result<T>) -> Result<T> {
     if !meta.file_type().is_file() {
         bail!("save is not a regular file: {}", path.display());
     }
-    let bytes = fs::read(path).with_context(|| format!("could not read {}", path.display()))?;
+    if meta.len() > MAX_SAVE_BYTES {
+        bail!("save exceeds the 32 MiB limit: {}", path.display());
+    }
+    let file = fs::File::open(path)
+        .with_context(|| format!("could not open {}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SAVE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .with_context(|| format!("could not read {}", path.display()))?;
+    if bytes.len() as u64 > MAX_SAVE_BYTES {
+        bail!("save exceeds the 32 MiB limit: {}", path.display());
+    }
     decode(&bytes).with_context(|| format!("invalid save {}", path.display()))
 }
 
@@ -126,6 +138,9 @@ pub(crate) fn save(
     bytes: &[u8],
     validate: impl Fn(&[u8]) -> Result<()>,
 ) -> Result<PathBuf> {
+    if bytes.len() as u64 > MAX_SAVE_BYTES {
+        bail!("refusing to publish a save exceeding the 32 MiB limit");
+    }
     validate(bytes).context("refusing to publish an invalid save")?;
     fs::create_dir_all(parent(path))?;
     let prior = generations(path)?;
@@ -246,6 +261,22 @@ mod tests {
         assert_eq!(generations(&path).unwrap().len(), 2);
         assert_eq!(fs::read(&path).unwrap(), b"10");
         assert_eq!(load(&path, decode).unwrap().unwrap().value, 40);
+    }
+
+    #[test]
+    fn rejects_oversize_before_decoding_or_publishing() {
+        let tmp = Temp::new();
+        let path = tmp.0.join("world.json");
+        let file = fs::File::create(&path).unwrap();
+        file.set_len(MAX_SAVE_BYTES + 1).unwrap();
+        drop(file);
+        let result = load::<()>(&path, |_| panic!("oversize save reached decoder"));
+        assert!(result.err().unwrap().to_string().contains("32 MiB"));
+
+        let oversized = vec![0; MAX_SAVE_BYTES as usize + 1];
+        assert!(save(&path, &oversized, |_| panic!("oversize bytes reached validator")).is_err());
+        assert_eq!(fs::metadata(&path).unwrap().len(), MAX_SAVE_BYTES + 1);
+        assert!(generations(&path).unwrap().is_empty());
     }
 
     #[test]
