@@ -29,7 +29,7 @@ const ROOT_FORCE_SCALE: f32 = TreeForces::DEFAULT.force_scale;
 const ROOT_CHANNEL_FORCE: f32 = TreeForces::DEFAULT.channel_force;
 
 #[allow(dead_code)]
-#[derive(Default, Clone, Copy, Debug)]
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct StepReport {
     pub cells_consumed: usize,
     pub harvesters_consumed: usize,
@@ -95,6 +95,71 @@ fn recover_particle(particle: &mut Particle) -> bool {
     recovered
 }
 
+// The usual integration domain is [-1.2, 1.2]. Some child mutations extend it
+// slightly; reserve a margin and keep the CPU reference for unusual saves.
+const GRID_SIDE: usize = 16;
+const GRID_HALF: f64 = 1.6;
+const GRID_CELL: f64 = 0.2;
+const GRID_MIN_POPULATION: usize = 64;
+
+struct ParticleGrid {
+    bins: Vec<Vec<usize>>,
+    selection: Vec<u64>,
+    candidates: Vec<usize>,
+}
+
+impl ParticleGrid {
+    fn new(particles: &[Particle]) -> Option<Self> {
+        if particles.len() < GRID_MIN_POPULATION {
+            return None;
+        }
+        let mut bins = vec![Vec::new(); GRID_SIDE * GRID_SIDE];
+        for (index, p) in particles.iter().enumerate() {
+            let (x, y) = (f64::from(p.x), f64::from(p.y));
+            if !(-GRID_HALF..GRID_HALF).contains(&x) || !(-GRID_HALF..GRID_HALF).contains(&y) {
+                return None;
+            }
+            bins[Self::axis(y) * GRID_SIDE + Self::axis(x)].push(index);
+        }
+        Some(Self {
+            bins,
+            selection: vec![0; particles.len().div_ceil(64)],
+            candidates: Vec::with_capacity(particles.len()),
+        })
+    }
+
+    fn axis(value: f64) -> usize {
+        (((value + GRID_HALF) / GRID_CELL).floor() as usize).min(GRID_SIDE - 1)
+    }
+
+    fn collect(&mut self, x: f32, y: f32, radius: f32) -> &[usize] {
+        // Retain boundary neighbors despite f32 subtraction/sqrt rounding in the
+        // fine pass. The queries stay within a small, bounded coordinate domain.
+        let radius = f64::from(radius) + 0.000_01;
+        let x = f64::from(x);
+        let y = f64::from(y);
+        self.selection.fill(0);
+        for gy in Self::axis(y - radius)..=Self::axis(y + radius) {
+            for gx in Self::axis(x - radius)..=Self::axis(x + radius) {
+                for &index in &self.bins[gy * GRID_SIDE + gx] {
+                    self.selection[index / 64] |= 1 << (index % 64);
+                }
+            }
+        }
+
+        self.candidates.clear();
+        for (word_index, &word) in self.selection.iter().enumerate() {
+            let mut word = word;
+            while word != 0 {
+                self.candidates
+                    .push(word_index * 64 + word.trailing_zeros() as usize);
+                word &= word - 1;
+            }
+        }
+        &self.candidates
+    }
+}
+
 pub fn step_particles(
     particles: &mut [Particle],
     rules: &RuleMatrix,
@@ -104,11 +169,65 @@ pub fn step_particles(
     pattern_field: &PatternField,
     archetypes: &[Option<Archetype>],
 ) -> StepReport {
+    step_particles_impl(
+        particles,
+        rules,
+        env,
+        ecology,
+        substrate,
+        pattern_field,
+        archetypes,
+        true,
+    )
+}
+
+#[allow(dead_code)]
+pub fn step_particles_reference(
+    particles: &mut [Particle],
+    rules: &RuleMatrix,
+    env: Environment,
+    ecology: &Ecology,
+    substrate: &mut CellularAutomata,
+    pattern_field: &PatternField,
+    archetypes: &[Option<Archetype>],
+) -> StepReport {
+    step_particles_impl(
+        particles,
+        rules,
+        env,
+        ecology,
+        substrate,
+        pattern_field,
+        archetypes,
+        false,
+    )
+}
+
+fn step_particles_impl(
+    particles: &mut [Particle],
+    rules: &RuleMatrix,
+    env: Environment,
+    ecology: &Ecology,
+    substrate: &mut CellularAutomata,
+    pattern_field: &PatternField,
+    archetypes: &[Option<Archetype>],
+    use_grid: bool,
+) -> StepReport {
     let mut recovered_particles = 0;
     for particle in &mut *particles {
         recovered_particles += usize::from(recover_particle(particle));
     }
     let snapshot = particles.to_vec();
+    let mut grid = if use_grid {
+        ParticleGrid::new(&snapshot)
+    } else {
+        None
+    };
+    let all_candidates: Vec<_> = if grid.is_none() {
+        (0..snapshot.len()).collect()
+    } else {
+        Vec::new()
+    };
 
     // Supplied in particle order, with cluster-local overrides resolved by the caller.
     let snapshot_archetypes = archetypes;
@@ -193,10 +312,34 @@ pub fn step_particles(
             &mut fy,
         );
 
+        let mut base_perception = particle.genome.perception * env.perception_mult();
+        if matches!(
+            archetype,
+            Some(Archetype::Grazer | Archetype::Hunter | Archetype::Harvester | Archetype::Reaper)
+        ) {
+            base_perception *= 1.16;
+        }
+        if is_reaper && reaper_pressure_needed {
+            base_perception *= 1.24;
+        }
+        if is_harvester && low_substrate {
+            base_perception *= 0.92;
+        }
+
+        let radius =
+            (base_perception * 1.18)
+                .max(BOND_RADIUS)
+                .max(if is_reaper { 0.86 } else { 0.0 });
+        let candidates: &[usize] = match &mut grid {
+            Some(grid) => grid.collect(particle.x, particle.y, radius),
+            None => &all_candidates,
+        };
+
         if is_reaper {
             let mut best_target: Option<(f32, f32, f32, bool)> = None;
 
-            for (other_idx, other) in snapshot.iter().enumerate() {
+            for &other_idx in candidates {
+                let other = &snapshot[other_idx];
                 if idx == other_idx {
                     continue;
                 }
@@ -279,7 +422,8 @@ pub fn step_particles(
             }
         }
 
-        for (other_idx, other) in snapshot.iter().enumerate() {
+        for &other_idx in candidates {
+            let other = &snapshot[other_idx];
             if idx == other_idx {
                 continue;
             }
@@ -352,29 +496,8 @@ pub fn step_particles(
                 orbit_y += dx / d;
             }
 
-            let mut perception = particle.genome.perception * env.perception_mult();
-
-            if matches!(
-                archetype,
-                Some(
-                    Archetype::Grazer
-                        | Archetype::Hunter
-                        | Archetype::Harvester
-                        | Archetype::Reaper
-                )
-            ) {
-                perception *= 1.16;
-            }
-
-            if is_reaper && reaper_pressure_needed {
-                perception *= 1.24;
-            }
-
-            if is_harvester && low_substrate {
-                perception *= 0.92;
-            }
-
-            perception *= matrix_perception_factor(attraction, matrix_pressure, archetype);
+            let perception =
+                base_perception * matrix_perception_factor(attraction, matrix_pressure, archetype);
 
             if d > perception {
                 continue;
@@ -2674,5 +2797,109 @@ mod foundation_tests {
                 assert!(!recover_particle(&mut probe));
             }
         }
+    }
+
+    #[test]
+    fn indexed_steps_match_reference_across_boundaries_and_reaper_hunts() {
+        use crate::field::FieldConfig;
+
+        let mut rng = StdRng::seed_from_u64(5701);
+        let mut indexed = Vec::new();
+        let mut archetypes = Vec::new();
+        for i in 0..144 {
+            let (x, y) = match i {
+                0 => (-0.4, 0.0),
+                1 => (0.46, 0.0),
+                2 => (-0.4 + BOND_RADIUS, 0.0),
+                3 => (0.4 - f32::EPSILON, 0.0),
+                4 => (0.4 + f32::EPSILON, 0.0),
+                _ => (rng.gen_range(-1.2..1.2), rng.gen_range(-1.2..1.2)),
+            };
+            indexed.push(Particle {
+                entity_id: None,
+                x,
+                y,
+                vx: rng.gen_range(-0.002..0.002),
+                vy: rng.gen_range(-0.002..0.002),
+                tribe: Tribe::from_index(i),
+                age: 300,
+                health: 60.0,
+                energy: 80.0,
+                mass: 1.0,
+                cluster_id: None,
+                species_id: None,
+                rare_trait: RareTrait::None,
+                genome: Genome {
+                    perception: rng.gen_range(0.1..0.38),
+                    hunger: 0.01,
+                    bonding: 1.0,
+                    volatility: 1.0,
+                    orbit: 0.05,
+                    membrane: 0.2,
+                    metabolism: 0.01,
+                    fertility: 1.0,
+                },
+            });
+            archetypes.push(match i % 9 {
+                0 => Some(Archetype::Reaper),
+                1 => Some(Archetype::Harvester),
+                2 => Some(Archetype::Hunter),
+                3 => Some(Archetype::Parasite),
+                _ => None,
+            });
+        }
+        let mut grid = ParticleGrid::new(&indexed).unwrap();
+        let candidates = grid.collect(indexed[0].x, indexed[0].y, 0.86);
+        assert!(candidates.windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(candidates.contains(&1));
+        assert!(candidates.len() < indexed.len());
+
+        let mut reference = indexed.clone();
+        let mut rules = build_rule_matrix(5701);
+        rules[0][1] = f32::NAN;
+        let ecology = Ecology::new(42);
+        let mut indexed_substrate = CellularAutomata::new(42, 96, 48);
+        let mut reference_substrate = indexed_substrate.clone();
+        let field = PatternField::new(96, 48, FieldConfig::default());
+
+        for env in [
+            Environment::Calm,
+            Environment::Bloom,
+            Environment::Hunger,
+            Environment::Storm,
+            Environment::Drift,
+        ] {
+            assert_eq!(
+                step_particles(
+                    &mut indexed,
+                    &rules,
+                    env,
+                    &ecology,
+                    &mut indexed_substrate,
+                    &field,
+                    &archetypes
+                ),
+                step_particles_reference(
+                    &mut reference,
+                    &rules,
+                    env,
+                    &ecology,
+                    &mut reference_substrate,
+                    &field,
+                    &archetypes
+                )
+            );
+            assert_eq!(
+                serde_json::to_vec(&indexed).unwrap(),
+                serde_json::to_vec(&reference).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_vec(&indexed_substrate).unwrap(),
+                serde_json::to_vec(&reference_substrate).unwrap()
+            );
+        }
+
+        indexed[0].x = 1.7;
+        assert!(ParticleGrid::new(&indexed).is_none());
     }
 }

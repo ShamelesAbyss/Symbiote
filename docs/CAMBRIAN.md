@@ -31,7 +31,7 @@ Linux and Windows both stopped in Clippy before tests: it denied two identical a
 
 The follow-up separates observer controls from World/App coordination, bounds persisted note tails, adds pre-/post-step numeric recovery tests, and runs a real Linux terminal smoke test in CI. See [the module and dependency audit](FOUNDATION.md). The exact candidate passed push and PR CI on Windows and Linux: 16 tests, formatting, Clippy and optimized builds. Linux also passed the terminal integration. Merged as `9ac16bc2dbcf5dda5ba15dff2c0f50e356eea677`. Strict lint remains a release gate, not a claim for this checkpoint. Chronicle is next: versioned archives and transaction/replay evidence, not a rebrand or release.
 
-## II · Chronicle (in progress)
+## II · Chronicle (complete)
 
 Start from `9ac16bc`. Current saves keep the legacy pair untouched when invalid, but legacy writes are not crash-recoverable and reconstruct three transient fields. The first Chronicle slice must add independently validated generations and a version discriminator, preserve legacy worlds without overwriting them during migration, and cover full field snapshots in tests. Continue with seeded replay, named archives/export and stable organism identity after that storage baseline works. No release or reproducibility claim until the tests establish it.
 
@@ -48,3 +48,11 @@ Start from `9ac16bc`. Current saves keep the legacy pair untouched when invalid,
 The active world assigns stable particle IDs within each world history. Older snapshots without an identity register existing particles as adopted, without claiming birth time or parents. Recorded births, observed genome changes in offspring, recombination (parents survive), and selection deaths have explicit entity IDs. Colony division/merger events are a separate census of actual overlapping surviving member IDs, with a two-member and 25%-of-each-side evidence threshold. Species extinction events record the existing explicit active-to-extinct transition, which is a model status, not proof of biological extinction. No count-only or spatial-proximity lineage is asserted. Histories retain bounded tails and expose dropped-event counts. Manual world reset begins a new history.
 
 Use `symbiote archive history [NAME]` for JSON history of the current or named snapshot. Seeded and named viewing sessions are non-saving. Linux local closure candidate: 42 Rust tests, Clippy, optimized build, and full terminal smoke including archive round-trip, overwrite refusal and history output. Cross-platform CI must pass before Chronicle is counted complete.
+
+## III · Velocity (in progress)
+
+Chronicle passed Windows and Linux for `7c5a049` (42 tests), merged as `46fae0b313bc83094e6ca58ffa26700e22f7eade`. Start profiling from that CPU reference before changing production dynamics. See [Velocity benchmark](VELOCITY.md) for commands, host and results.
+
+### Velocity closure candidate
+
+The CPU spatial grid plus independent frame/step pacing passed 48 local tests and real Linux terminal smoke. At a fixed 1,760-particle seed and 80-step workload, the paired median moved from 39.231 to 94.759 ticks/s with matching state fingerprints. The brute-force CPU reference is retained. [Method, results and caveats](VELOCITY.md). Await exact Windows/Linux CI before declaring this milestone complete.

@@ -13,6 +13,7 @@ mod lineage;
 mod memory;
 mod named_archives;
 mod observer;
+mod pacing;
 mod particle;
 mod pattern;
 mod persistence;
@@ -22,10 +23,11 @@ mod smarticles;
 mod species;
 mod terminal_session;
 mod tree;
+mod velocity_profile;
 
 use anyhow::Result;
 use app::App;
-use crossterm::event::{self, Event, KeyCode, MouseEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseEventKind};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
     io,
@@ -59,42 +61,66 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
         archive_cli::Launch::Seed(seed) => App::seeded_session(seed),
         archive_cli::Launch::Named(app) => *app,
     };
-    let mut last_tick = Instant::now();
+    let mut pace = pacing::Pacer::new(Instant::now());
 
     loop {
-        terminal.draw(|f| render::draw(f, &app))?;
+        if pace.frame_due(Instant::now()) {
+            terminal.draw(|f| render::draw(f, &app))?;
+            pace.rendered(Instant::now());
+        }
 
-        if event::poll(Duration::from_millis(10))? {
+        let interval = Duration::from_millis(app.observer.tick_ms());
+        if event::poll(pace.poll_wait(Instant::now(), app.observer.paused(), interval))? {
             match event::read()? {
-                Event::Key(key) => match key.code {
-                    KeyCode::Char('q') => break,
-                    KeyCode::Char(' ') => app.observer.toggle_pause(),
-                    KeyCode::Char('r') => app.reset_particles(),
-                    KeyCode::Char('n') => app.randomize_world(),
-                    KeyCode::Char('+') | KeyCode::Char('=') => app.observer.speed_up(),
-                    KeyCode::Char('-') => app.observer.slow_down(),
-                    KeyCode::Left => app.observer.pan_left(),
-                    KeyCode::Right => app.observer.pan_right(),
-                    KeyCode::Up => app.observer.pan_up(),
-                    KeyCode::Down => app.observer.pan_down(),
-                    KeyCode::Char('0') => app.observer.reset_camera(),
-                    _ => {}
-                },
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    match key.code {
+                        KeyCode::Char('q') => break,
+                        KeyCode::Char(' ') => {
+                            app.observer.toggle_pause();
+                            pace.reset_step_clock(Instant::now());
+                        }
+                        KeyCode::Char('r') => app.reset_particles(),
+                        KeyCode::Char('n') => app.randomize_world(),
+                        KeyCode::Char('+') | KeyCode::Char('=') => app.observer.speed_up(),
+                        KeyCode::Char('-') => app.observer.slow_down(),
+                        KeyCode::Left => app.observer.pan_left(),
+                        KeyCode::Right => app.observer.pan_right(),
+                        KeyCode::Up => app.observer.pan_up(),
+                        KeyCode::Down => app.observer.pan_down(),
+                        KeyCode::Char('0') => app.observer.reset_camera(),
+                        _ => {}
+                    }
+                    if matches!(
+                        key.code,
+                        KeyCode::Char(' ' | 'r' | 'n' | '+' | '=' | '-' | '0')
+                            | KeyCode::Left
+                            | KeyCode::Right
+                            | KeyCode::Up
+                            | KeyCode::Down
+                    ) {
+                        pace.invalidate();
+                    }
+                }
                 Event::Mouse(mouse) => match mouse.kind {
-                    MouseEventKind::ScrollUp => app.observer.zoom_in(),
-                    MouseEventKind::ScrollDown => app.observer.zoom_out(),
+                    MouseEventKind::ScrollUp => {
+                        app.observer.zoom_in();
+                        pace.invalidate();
+                    }
+                    MouseEventKind::ScrollDown => {
+                        app.observer.zoom_out();
+                        pace.invalidate();
+                    }
                     _ => {}
                 },
+                Event::Resize(_, _) => pace.invalidate(),
                 _ => {}
             }
         }
 
-        if last_tick.elapsed() >= Duration::from_millis(app.observer.tick_ms()) {
-            if !app.observer.paused() {
-                app.step();
-            }
-
-            last_tick = Instant::now();
+        let interval = Duration::from_millis(app.observer.tick_ms());
+        if pace.step_due(Instant::now(), app.observer.paused(), interval) {
+            app.step();
+            pace.stepped(Instant::now());
         }
     }
 
