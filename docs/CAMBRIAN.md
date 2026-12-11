@@ -118,7 +118,7 @@ Local Linux verification uses a deliberately constructed viable connected graph 
 
 Cathedral Life passed push and PR workflows on Windows and Linux at `9520ee8` (90 tests each), legacy default-state parity, real Linux terminal reopen, and verified observer/archive behavior. Merged as `448c4ac0d8d9b68dae829bb246bfdffe97c9b796`. Fixtures verify mechanics; no claim of long-run spontaneous emergence, and no release.
 
-## VII · Gaia (in progress)
+## VII · Gaia (complete)
 
 Make regional conditions matter through actual movement and energetic effects, not prescribed organisms. Keep presets reproducible and independently restorable, keep dormant worlds untouched, and record field pressure without claiming global conservation. Optional climate should sustain negative space: disturbances and scarcity can reduce local suitability, not refill empty regions to a quota.
 
@@ -129,3 +129,18 @@ Press `g` to enable or pause climate, `G` to switch between Temperate, Arid, and
 The engine applies sampled currents to particle velocity and debits actual upkeep under heat, dryness and local damage. Fertility reduces some upkeep; it does not credit particle energy. The habitat nutrient index has its own replenishment, sink and rounding figures, separate from living particle energy and the Symbiosis resource stock. `archive history` reports each initialized preset and its last measured effects. The terminal marks sparse climate cues only where it would otherwise render empty space. New environments persist as v6; prior worlds and experiments keep their original archive encodings. No release.
 
 Local Linux: 100 tests, including independent preset retention, actual energy debit and motion, deterministic 32×32 climate replay, corrupted/downgraded archive rejection, and a 780-tick engine run through all four seasons. After scenario switches, the original field sample and stage were recovered exactly and subsequent v6 replay matched. These are model results, not real climate predictions. Windows/Linux CI is required before merge.
+
+
+Gaia passed exact Windows/Linux push and PR CI at `e9dfb22`, 100 tests on each platform, default-world parity and real terminal scenario persistence. Merged as `b621df610581d2f89b5a1f82763a5020bad2f1cd`. No release.
+
+## VIII · Observatory (in progress)
+
+Keep the original terminal habitat view and its controls available. Improve clarity through optional high-resolution mapping, constrained palettes and instrument overlays, stable live selection and recorded-only ancestry. Snapshot export must be machine-readable and non-destructive; observation controls must not perturb simulation. Run real viewport/effects smoke on Linux, small-terminal checks, and the normal Windows/Linux gates. Do not claim native Windows or Termux terminal testing without evidence.
+
+### Observatory closure candidate
+
+The original terminal mode remains the default. Press `b` for an actual 2×4 Braille subcell raster, `p` to cycle terrain-aware palettes, `h` for high contrast, `f` for fuller habitat, and `v` for a density minimap and camera footprint. `i` opens the inspector; `Tab` / `Shift+Tab` choose stable live entities, `Enter` follows, and `Esc` clears. Arrow, scrolling, pause and zoom controls are retained, and `[` / `]` add keyboard zoom. Manual pans exit following; no mouse click-to-select claim.
+
+The inspector displays measured population and classified richness tails, health and energy, raw genome values, and physical cell lineage with missing founder evidence marked unknown. `symbiote archive inspect [NAME] --output PATH [--entity ID]` exports verified snapshot data without overwriting an existing file or modifying an archive. It does not invent historical display samples from one saved state. Observation options are session-local; fixtures verify that they do not change archived ecosystem bytes.
+
+The Linux test exercises a real terminal at tiny, compact, and normal sizes, with multiple viewport changes and terminal mode cleanup. Windows build and tests do not by themselves certify Windows Terminal or Android Termux device rendering. No release.

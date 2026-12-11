@@ -22,7 +22,7 @@ use ratatui::{
 pub fn draw(f: &mut Frame<'_>, app: &App) {
     let area = f.size();
 
-    if area.width < 50 || area.height < 20 {
+    if area.width < 28 || area.height < 10 {
         let msg = Paragraph::new(vec![
             Line::from("SYMBIOTE"),
             Line::from("Terminal too small."),
@@ -35,6 +35,47 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
         return;
     }
 
+    let gaia = app.gaia_stage();
+    let details = app.observer.inspector_enabled() || app.observer.minimap_enabled();
+    let details_height = if details {
+        let preferred = if app.observer.inspector_enabled() {
+            7
+        } else {
+            5
+        };
+        preferred.min(area.height.saturating_sub(7))
+    } else {
+        0
+    };
+    let main_area = Rect::new(
+        area.x,
+        area.y,
+        area.width,
+        area.height.saturating_sub(details_height),
+    );
+    if details_height >= 3 {
+        render_observer_details(
+            f,
+            Rect::new(
+                area.x,
+                area.y + main_area.height,
+                area.width,
+                details_height,
+            ),
+            app,
+        );
+    }
+
+    if app.observer.fullscreen_habitat() || main_area.width < 50 || main_area.height < 20 {
+        let panels = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Min(2), Constraint::Length(3)])
+            .split(main_area);
+        render_world(f, panels[0], app, gaia.is_some());
+        render_footer(f, panels[1], app, gaia.as_ref());
+        return;
+    }
+
     let root = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -43,9 +84,8 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
             Constraint::Length(6),
             Constraint::Length(3),
         ])
-        .split(area);
+        .split(main_area);
 
-    let gaia = app.gaia_stage();
     render_header(f, root[0], app, gaia.as_ref());
 
     let body = Layout::default()
@@ -71,6 +111,278 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
     render_events(f, side[3], app);
     render_metrics(f, root[2], app);
     render_footer(f, root[3], app, gaia.as_ref());
+}
+
+fn render_observer_details(f: &mut Frame<'_>, area: Rect, app: &App) {
+    let inspect = app.observer.inspector_enabled();
+    let minimap = app.observer.minimap_enabled();
+    let columns = if minimap && inspect && area.width >= 48 {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(18), Constraint::Min(1)])
+            .split(area)
+    } else {
+        Layout::default()
+            .constraints([Constraint::Min(1)])
+            .split(area)
+    };
+    if minimap && (!inspect || columns.len() > 1) {
+        render_minimap(f, columns[0], app);
+    }
+    if inspect {
+        let panel = columns[if columns.len() > 1 { 1 } else { 0 }];
+        let selected = app
+            .observer
+            .selected_entity()
+            .and_then(|id| app.inspect_entity(id));
+        let mut lines = vec![Line::from(format!(
+            "N:{}  energy:{:.0}  cohesion:{:.0}",
+            app.particles.len(),
+            app.energy,
+            app.cohesion
+        ))];
+        let samples = app.observatory_history().samples();
+        if let Some(latest) = samples.back() {
+            let population =
+                sparkline(samples.iter().rev().take(16).map(|s| s.population as usize));
+            let richness = sparkline(
+                samples
+                    .iter()
+                    .rev()
+                    .take(16)
+                    .map(|s| s.species_richness as usize),
+            );
+            lines.push(Line::from(format!(
+                "pop {population} | species {} {richness}",
+                latest.species_richness
+            )));
+        }
+        if let Some(p) = selected {
+            let who = p.id.get();
+            lines.push(Line::from(format!(
+                "#{who} | health {:.1} E{:.1} mass {:.2}",
+                p.health, p.energy, p.mass
+            )));
+            lines.push(Line::from(format!(
+                "({}, {})  age {}  {}",
+                (p.x * 100.0).round() / 100.0,
+                (p.y * 100.0).round() / 100.0,
+                p.age,
+                if app.observer.tracking() {
+                    "tracking"
+                } else {
+                    "Tab select"
+                }
+            )));
+            lines.push(Line::from(format!(
+                "genome P{:.2} H{:.3} B{:.2} V{:.2}",
+                p.genome[0], p.genome[1], p.genome[2], p.genome[3]
+            )));
+            lines.push(Line::from(format!(
+                "       O{:.2} M{:.2} E{:.3} F{:.2}",
+                p.genome[4], p.genome[5], p.genome[6], p.genome[7]
+            )));
+            let parents: Vec<_> = p
+                .ancestry
+                .iter()
+                .filter(|n| n.depth == 1)
+                .map(|n| format!("#{}", n.id.get()))
+                .collect();
+            let ancestry = if parents.is_empty() {
+                match p.ancestry.first().and_then(|n| n.origin).map(|e| e.kind) {
+                    Some(crate::lineage::LineageEventKind::Birth { parent: None }) => {
+                        "recorded founder".to_owned()
+                    }
+                    Some(crate::lineage::LineageEventKind::Adopted) => {
+                        "adopted; origin unknown".to_owned()
+                    }
+                    _ => "origin not in retained record".to_owned(),
+                }
+            } else {
+                format!("#{who} ← {}", parents.join(" + "))
+            };
+            lines.push(Line::from(format!("lineage {ancestry}")));
+            lines.push(Line::from(format!(
+                "retained events {} | {} palette",
+                p.lineage.len(),
+                app.observer.palette().label()
+            )));
+        } else {
+            lines.push(Line::from("Tab/Shift+Tab select | Enter track"));
+        }
+        f.render_widget(
+            Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" OBSERVER ")),
+            panel,
+        );
+    }
+}
+
+fn sparkline(samples: impl Iterator<Item = usize>) -> String {
+    const BARS: [char; 8] = ['▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
+    let values: Vec<_> = samples.collect();
+    let max = values.iter().copied().max().unwrap_or(1).max(1);
+    values
+        .into_iter()
+        .rev()
+        .map(|n| BARS[n.saturating_mul(7) / max])
+        .collect()
+}
+
+fn render_minimap(f: &mut Frame<'_>, area: Rect, app: &App) {
+    const W: usize = 12;
+    const H: usize = 3;
+    let mut density = [[0_u16; W]; H];
+    let index = |v: f32, size: usize| ((v + 1.25) / 2.5 * size as f32) as usize;
+    for p in &app.particles {
+        if p.x.is_finite() && p.y.is_finite() && p.x.abs() <= 1.25 && p.y.abs() <= 1.25 {
+            let cell = &mut density[index(p.y, H).min(H - 1)][index(p.x, W).min(W - 1)];
+            *cell = cell.saturating_add(1);
+        }
+    }
+    let (min_x, max_x, min_y, max_y) = app.observer.bounds();
+    let lines: Vec<_> = density
+        .into_iter()
+        .enumerate()
+        .map(|(y, row)| {
+            Line::from(
+                row.into_iter()
+                    .enumerate()
+                    .map(|(x, count)| {
+                        let wx = (x as f32 + 0.5) * 2.5 / W as f32 - 1.25;
+                        let wy = (y as f32 + 0.5) * 2.5 / H as f32 - 1.25;
+                        let view = (min_x..=max_x).contains(&wx) && (min_y..=max_y).contains(&wy);
+                        let glyph = match count {
+                            0 if view => "·",
+                            0 => " ",
+                            1..=3 => "░",
+                            4..=12 => "▒",
+                            _ => "█",
+                        };
+                        Span::styled(
+                            glyph,
+                            Style::default().fg(if view {
+                                Color::LightCyan
+                            } else {
+                                Color::DarkGray
+                            }),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+            )
+        })
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines).block(Block::default().borders(Borders::ALL).title(" MAP ")),
+        area,
+    );
+}
+
+fn braille_dot(
+    point: Point,
+    bounds: CameraBounds,
+    cell: (usize, usize),
+    size: (usize, usize),
+) -> u8 {
+    // Anchor each subcell to the existing rounded particle-cell projection.
+    let axis = |v: f32, min: f32, max: f32, position: usize, length: usize, dots: usize| {
+        let continuous = (v - min) / (max - min) * length.saturating_sub(1) as f32;
+        let local = if length == 1 {
+            (v - min) / (max - min)
+        } else {
+            continuous - position as f32 + 0.5
+        };
+        ((local * dots as f32) as usize).min(dots - 1)
+    };
+    let x = axis(point.0, bounds.0, bounds.1, cell.0, size.0, 2);
+    let y = axis(point.1, bounds.2, bounds.3, cell.1, size.1, 4);
+    const DOTS: [[u8; 4]; 2] = [[1, 2, 4, 64], [8, 16, 32, 128]];
+    DOTS[x][y]
+}
+
+fn particle_palette(
+    cell: &Cell,
+    palette: crate::observer::ObserverPalette,
+    contrast: bool,
+) -> Color {
+    use crate::observer::ObserverPalette::{Classic, Ember, Mono, Ocean};
+    let colors: [[u64; 3]; 6] = match palette {
+        Classic => [
+            [32, 190, 230],
+            [98, 212, 106],
+            [232, 167, 62],
+            [216, 95, 208],
+            [110, 124, 240],
+            [240, 109, 97],
+        ],
+        Ember => [
+            [255, 100, 76],
+            [239, 169, 79],
+            [224, 88, 119],
+            [251, 200, 125],
+            [176, 114, 199],
+            [251, 140, 66],
+        ],
+        Ocean => [
+            [49, 181, 226],
+            [95, 219, 170],
+            [88, 151, 242],
+            [122, 229, 207],
+            [174, 166, 246],
+            [62, 204, 210],
+        ],
+        Mono => return if contrast { Color::White } else { Color::Gray },
+    };
+    let mut channels = [0_u64; 3];
+    let mut total = 0_u64;
+    for (index, count) in cell.tribe_counts.iter().copied().enumerate() {
+        let count = count as u64;
+        total += count;
+        for (channel, value) in channels.iter_mut().zip(colors[index]) {
+            *channel += count * value;
+        }
+    }
+    let scale = |value: u64| {
+        let average = value / total.max(1);
+        if contrast {
+            (128 + average / 2) as u8
+        } else {
+            average as u8
+        }
+    };
+    Color::Rgb(scale(channels[0]), scale(channels[1]), scale(channels[2]))
+}
+
+#[cfg(test)]
+mod observatory_tests {
+    use super::*;
+    use crate::observer::ObserverPalette;
+
+    #[test]
+    fn all_eight_braille_dots_are_distinct_and_match_unicode() {
+        let bounds = (0.0, 1.0, 0.0, 1.0);
+        let mut found = Vec::new();
+        for x in [0.25, 0.75] {
+            for y in [0.125, 0.375, 0.625, 0.875] {
+                found.push(braille_dot((x, y), bounds, (0, 0), (1, 1)));
+            }
+        }
+        assert_eq!(found, vec![1, 2, 4, 64, 8, 16, 32, 128]);
+    }
+
+    #[test]
+    fn blended_color_is_weighted_by_real_tribe_counts() {
+        let mut cell = Cell::default();
+        cell.tribe_counts[0] = 1;
+        cell.tribe_counts[1] = 3;
+        assert_eq!(
+            particle_palette(&cell, ObserverPalette::Classic, false),
+            Color::Rgb(81, 206, 137)
+        );
+        assert_eq!(
+            particle_palette(&cell, ObserverPalette::Classic, true),
+            Color::Rgb(168, 231, 196)
+        );
+    }
 }
 
 fn render_header(f: &mut Frame<'_>, area: Rect, app: &App, gaia: Option<&crate::gaia::GaiaStage>) {
@@ -201,6 +513,11 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
     let height = area.height.saturating_sub(2) as usize;
 
     let mut cells: Vec<Vec<Cell>> = vec![vec![Cell::default(); width]; height];
+    let braille = app.observer.braille_enabled();
+    let contrast = app.observer.high_contrast();
+    let palette = app.observer.palette();
+    let selected = app.observer.selected_entity();
+    let camera = app.observer.bounds();
 
     draw_substrate(&mut cells, app, width, height);
     // draw_signal_trails(draw_signal_trails(&mut cells, app, width, height);mut cells, app, width, height); // signal rendering disabled
@@ -278,6 +595,11 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
             let cell = &mut cells[y as usize][x as usize];
 
             cell.count += 1;
+            if braille {
+                cell.braille |=
+                    braille_dot((particle.x, particle.y), camera, (sx, sy), (width, height));
+            }
+            cell.selected |= selected.is_some() && particle.entity_id == selected;
             cell.tribe_counts[particle.tribe.index()] += 1;
 
             if let Some(archetype) = archetype {
@@ -333,6 +655,8 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
             } else if let Some(strained) = cell.bond.filter(|_| cell.count == 0) {
                 let (glyph, color) = if strained {
                     ("╍", Color::Yellow)
+                } else if contrast {
+                    ("·", Color::White)
                 } else {
                     ("·", Color::LightMagenta)
                 };
@@ -342,6 +666,11 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
             } else if cell.count == 0 && cell.substrate.is_some() {
                 let (glyph, color) = cell.substrate.unwrap();
+                let color = if contrast && color == Color::Blue {
+                    Color::LightCyan
+                } else {
+                    color
+                };
                 spans.push(Span::styled(glyph.to_string(), Style::default().fg(color)));
             } else if cell.count == 0 && cell.signal.is_some() {
                 let (glyph, color) = cell.signal.unwrap();
@@ -489,6 +818,18 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
                     style = style.fg(Color::DarkGray);
                 }
 
+                if braille {
+                    glyph = char::from_u32(0x2800 + u32::from(cell.braille)).unwrap_or('·');
+                    style = style.fg(particle_palette(&cell, palette, contrast));
+                } else if contrast || palette != crate::observer::ObserverPalette::Classic {
+                    style = style.fg(particle_palette(&cell, palette, contrast));
+                }
+                if cell.selected {
+                    style = style
+                        .fg(Color::Black)
+                        .bg(Color::LightYellow)
+                        .add_modifier(Modifier::BOLD);
+                }
                 spans.push(Span::styled(glyph.to_string(), style));
             }
         }
@@ -498,11 +839,13 @@ fn render_world(f: &mut Frame<'_>, area: Rect, app: &App, gaia_visible: bool) {
 
     f.render_widget(
         Paragraph::new(lines)
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .title(" ORGANISM FIELD "),
-            )
+            .block(Block::default().borders(Borders::ALL).title(
+                if app.observer.fullscreen_habitat() {
+                    " FULLSCREEN HABITAT "
+                } else {
+                    " ORGANISM FIELD "
+                },
+            ))
             .wrap(Wrap { trim: false }),
         area,
     );
@@ -2345,6 +2688,17 @@ fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App, stage: Option<&crate:
     if let Some(gaia) = gaia {
         line.spans.insert(1, gaia);
     }
+    let observer = if app.observer.braille_enabled() {
+        Some(" b BRAILLE |")
+    } else if app.observer.high_contrast() {
+        Some(" h CONTRAST |")
+    } else {
+        None
+    };
+    if let Some(observer) = observer {
+        line.spans
+            .insert(1, Span::styled(observer, Style::default().fg(Color::White)));
+    }
 
     f.render_widget(
         Paragraph::new(line).block(Block::default().borders(Borders::ALL)),
@@ -2387,6 +2741,8 @@ fn metric(title: &'static str, value: u16, color: Color) -> Gauge<'static> {
 #[derive(Clone)]
 struct Cell {
     count: usize,
+    braille: u8,
+    selected: bool,
     tribe_counts: [usize; 6],
     archetype_counts: [usize; 11],
     health: f32,
@@ -2410,6 +2766,8 @@ impl Default for Cell {
     fn default() -> Self {
         Self {
             count: 0,
+            braille: 0,
+            selected: false,
             tribe_counts: [0; 6],
             archetype_counts: [0; 11],
             health: 0.0,

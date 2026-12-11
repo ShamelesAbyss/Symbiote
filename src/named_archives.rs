@@ -141,7 +141,7 @@ pub(crate) fn export(
     publish_export(destination, &archive.value)
 }
 
-fn publish_export(destination: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn publish_export(destination: &Path, bytes: &[u8]) -> Result<()> {
     let filename = destination
         .file_name()
         .ok_or_else(|| anyhow!("destination must be a file path"))?;
