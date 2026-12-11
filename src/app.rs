@@ -124,6 +124,77 @@ struct EcosystemState {
     events: Vec<String>,
 }
 
+impl EcosystemState {
+    fn validate(&self) -> anyhow::Result<()> {
+        use anyhow::ensure;
+        ensure!(
+            (4..=220).contains(&self.tick_ms),
+            "invalid simulation cadence"
+        );
+        ensure!(
+            self.particles.len() <= MAX_PARTICLES,
+            "particle count exceeds legacy cap"
+        );
+        ensure!(
+            self.rules.iter().flatten().all(|value| value.is_finite()),
+            "nonfinite matrix rule"
+        );
+        ensure!(
+            self.age < u64::MAX && self.generation < u64::MAX,
+            "world counter overflow"
+        );
+        let a = &self.substrate;
+        ensure!(
+            a.width >= 24
+                && a.height >= 12
+                && a.width.checked_mul(a.height) == Some(a.cells.len())
+                && a.cells.len() <= 1024 * 1024
+                && a.cycle < u64::MAX,
+            "invalid substrate dimensions or cycle"
+        );
+        ensure!(
+            a.cells.iter().all(|cell| cell.energy.is_finite()),
+            "nonfinite substrate energy"
+        );
+        ensure!(
+            self.ecology.zones.iter().all(|zone| {
+                zone.age < u64::MAX
+                    && zone.radius > 0.0
+                    && [zone.x, zone.y, zone.radius, zone.strength]
+                        .iter()
+                        .all(|value| value.is_finite())
+            }),
+            "invalid ecology zone"
+        );
+        ensure!(
+            self.particles.iter().all(|particle| {
+                let genome = particle.genome;
+                [
+                    particle.x,
+                    particle.y,
+                    particle.vx,
+                    particle.vy,
+                    particle.health,
+                    particle.energy,
+                    particle.mass,
+                    genome.perception,
+                    genome.hunger,
+                    genome.bonding,
+                    genome.volatility,
+                    genome.orbit,
+                    genome.membrane,
+                    genome.metabolism,
+                    genome.fertility,
+                ]
+                .iter()
+                .all(|value| value.is_finite())
+            }),
+            "nonfinite particle or genome"
+        );
+        Ok(())
+    }
+}
+
 pub struct App {
     pub particles: Vec<Particle>,
     pub rules: RuleMatrix,
@@ -155,20 +226,25 @@ pub struct App {
     pub camera_x: f32,
     pub camera_y: f32,
     pub camera_zoom: f32,
+    pub save_protection: Option<String>,
 }
 
 impl App {
     pub fn new() -> Self {
-        if let Some(mut restored) = Self::load_ecosystem() {
-            restored.paused = false;
-            restored.measure();
-            restored.measure_matrix();
-            restored
-                .memory
-                .note("restored trunk-root ecosystem state".to_string());
-            restored.push_event("trunk-root ecosystem restored");
-            return restored;
-        }
+        let save_protection = match Self::load_ecosystem() {
+            Ok(Some(mut restored)) => {
+                restored.paused = false;
+                restored.measure();
+                restored.measure_matrix();
+                restored
+                    .memory
+                    .note("restored trunk-root ecosystem state".to_string());
+                restored.push_event("trunk-root ecosystem restored");
+                return restored;
+            }
+            Ok(None) => None,
+            Err(error) => Some(format!("{error:#}")),
+        };
 
         let seed = now_seed();
 
@@ -182,7 +258,11 @@ impl App {
             smarticle_field: SmarticleField::from_seed(seed ^ 0x5A17_C1E5),
             pattern_field: PatternField::new(96, 48, FieldConfig::default()),
             axiom_lattice: AxiomLattice::new(seed ^ 0xA011_0C1C, 96, 48),
-            memory: MemoryBank::load_or_new(seed),
+            memory: if save_protection.is_some() {
+                MemoryBank::new(seed)
+            } else {
+                MemoryBank::load_or_new(seed)
+            },
             seed,
             age: 0,
             generation: 0,
@@ -202,6 +282,7 @@ impl App {
             camera_x: 0.0,
             camera_y: 0.0,
             camera_zoom: 1.0,
+            save_protection,
         };
 
         app.reset_particles();
@@ -1124,10 +1205,14 @@ impl App {
     }
 
     pub fn save_all(&mut self) {
+        if self.save_protection.is_some() {
+            return;
+        }
         self.update_memory();
 
-        let _ = self.save_ecosystem();
-        let _ = self.memory.save();
+        if let Err(error) = self.save_ecosystem().and_then(|()| self.memory.save()) {
+            self.push_event(&format!("Save failed: {error:#}"));
+        }
     }
 
     fn reinforce_pattern_field_from_clusters(&mut self) {
@@ -1196,19 +1281,17 @@ impl App {
         }
     }
 
-    fn load_ecosystem() -> Option<Self> {
-        if !Path::new(ECOSYSTEM_PATH).exists() {
-            return None;
-        }
-
-        if fs::read_to_string(ECOSYSTEM_SCHEMA_PATH).ok()?.trim() != ECOSYSTEM_SCHEMA_VERSION {
-            return None;
-        }
-
-        let data = fs::read_to_string(ECOSYSTEM_PATH).ok()?;
-        let state = serde_json::from_str::<EcosystemState>(&data).ok()?;
-
-        Some(Self {
+    fn load_ecosystem() -> anyhow::Result<Option<Self>> {
+        let Some(state) = crate::persistence::load_legacy::<EcosystemState>(
+            Path::new(ECOSYSTEM_PATH),
+            Path::new(ECOSYSTEM_SCHEMA_PATH),
+            ECOSYSTEM_SCHEMA_VERSION,
+        )?
+        else {
+            return Ok(None);
+        };
+        state.validate()?;
+        Ok(Some(Self {
             particles: state.particles,
             rules: state.rules,
             clusters: state.clusters,
@@ -1238,7 +1321,8 @@ impl App {
             camera_x: 0.0,
             camera_y: 0.0,
             camera_zoom: 1.0,
-        })
+            save_protection: None,
+        }))
     }
 
     fn save_ecosystem(&self) -> anyhow::Result<()> {

@@ -73,7 +73,13 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
 }
 
 fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
-    let status = if app.paused { "paused" } else { "alive" };
+    let status = if app.save_protection.is_some() {
+        "save protected"
+    } else if app.paused {
+        "paused"
+    } else {
+        "alive"
+    };
     let pulse = ["░", "▒", "▓", "█", "▓", "▒"][(app.age as usize / 4) % 6];
 
     let override_count = app

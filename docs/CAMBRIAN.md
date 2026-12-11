@@ -8,7 +8,7 @@ This Foundation checkpoint reconciles six active tribes with eight persisted rul
 
 Integrated checkpoint: five Linux regression tests passed; optimized build passed. A separate Linux PTY test of the runtime patch launched the real terminal app, resized it, quit with `q`, and verified restored terminal flags and mouse/screen/cursor modes. Neither establishes Windows interactive behavior. No throughput benchmark has been run, and no release has been published.
 
-Remaining Foundation gates: integrated exact-commit Windows/Linux CI; broader invalid-state and numerical regression coverage; fuller audit of simulation/persistence boundaries and bounded histories. Strict lint debt is not waived for release. Deterministic archives and atomic persistence remain Chronicle work, not claimed here.
+Follow-up: bounded legacy decode separates missing from invalid archives. A rejected archive starts a visibly non-saving session, preserving the rejected file and schema. Validate cadence, checked grid dimensions, particle cap and finite values at load; malformed grids, nonfinite deposits and field reinforcement are guarded. Linux exact integrated tree: ten regression tests, formatting and optimized compilation passed. Real Linux PTY test verified save/resume and unchanged corrupt bytes on normal exit. No Windows interactive test or deterministic replay yet.\n\nRemaining Foundation gates: exact-commit Windows/Linux CI and broader review of counter, event and allocation boundaries. The terminal app, renderer, and new legacy decode module have separate boundaries; simulation state is not yet a standalone engine. Strict lint debt is not waived for release. Deterministic archives and atomic persistence remain Chronicle work, not claimed here.
 
 ## Dependency order
 

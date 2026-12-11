@@ -8,6 +8,7 @@ mod life;
 mod memory;
 mod particle;
 mod pattern;
+mod persistence;
 mod render;
 mod sim;
 mod smarticles;
