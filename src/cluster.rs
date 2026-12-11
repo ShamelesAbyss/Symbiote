@@ -85,6 +85,9 @@ impl ClusterTracker {
         let groups = detect_groups(particles, age);
         let mut next_clusters = Vec::new();
         let mut events = ClusterEvents::default();
+        let mut claimed = std::collections::HashSet::new();
+        let reserved: std::collections::HashSet<_> =
+            self.clusters.iter().map(|old| old.id).collect();
 
         let active_species = species_bank.active_count().max(1) as f32;
 
@@ -123,6 +126,7 @@ impl ClusterTracker {
 
             let mut best_match = None;
             let mut best_dist = f32::MAX;
+            let mut competed_for_parent = false;
 
             for existing in &self.clusters {
                 let dx = existing.x - measured.x;
@@ -137,6 +141,10 @@ impl ClusterTracker {
                     0.36
                 };
 
+                if dist < match_radius && claimed.contains(&existing.id) {
+                    competed_for_parent = true;
+                    continue;
+                }
                 if dist < match_radius && dist < best_dist {
                     best_match = Some(existing.clone());
                     best_dist = dist;
@@ -149,6 +157,7 @@ impl ClusterTracker {
                 let mut current = measured;
 
                 current.id = old.id;
+                claimed.insert(old.id);
                 current.species_id = old.species_id;
                 current.archetype = old.archetype;
                 current.archetype_override = old.archetype_override;
@@ -189,8 +198,18 @@ impl ClusterTracker {
             } else {
                 let mut current = measured;
 
+                while self.next_id == 0
+                    || reserved.contains(&self.next_id)
+                    || claimed.contains(&self.next_id)
+                {
+                    self.next_id = self.next_id.wrapping_add(1);
+                }
                 current.id = self.next_id;
-                self.next_id += 1;
+                claimed.insert(current.id);
+                self.next_id = self.next_id.wrapping_add(1);
+                if competed_for_parent && age >= CLUSTER_WARMUP_AGE {
+                    events.splits += 1;
+                }
                 current.age = 1;
                 current.last_seen = age;
                 events.births += 1;
@@ -306,10 +325,6 @@ impl ClusterTracker {
 
         if age >= CLUSTER_WARMUP_AGE && new_count < old_count {
             events.merges += old_count - new_count;
-        }
-
-        if age >= CLUSTER_WARMUP_AGE && new_count > old_count + events.births {
-            events.splits += new_count.saturating_sub(old_count);
         }
 
         self.clusters = next_clusters;
@@ -649,7 +664,7 @@ fn measure_group(indices: &[usize], particles: &[Particle], age: u64) -> Cluster
     let mut y = 0.0;
     let mut vx = 0.0;
     let mut vy = 0.0;
-    let mut tribe_counts = [0usize; 6];
+    let mut tribe_counts = [0usize; Tribe::COUNT];
     let mut rare_counts = [0usize; 8];
     let mut membrane = 0.0;
 
@@ -783,5 +798,54 @@ fn rare_from_index(index: usize) -> RareTrait {
         6 => RareTrait::SporeKing,
         7 => RareTrait::Devourer,
         _ => RareTrait::None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn one_previous_cluster_can_only_supply_one_identity() {
+        let mut particles = Vec::new();
+        for x in [-0.14_f32, 0.14_f32] {
+            for i in 0..4 {
+                particles.push(Particle {
+                    x: x + i as f32 * 0.002,
+                    y: 0.0,
+                    vx: 0.0,
+                    vy: 0.0,
+                    tribe: Tribe::Moss,
+                    age: 1,
+                    health: 100.0,
+                    energy: 100.0,
+                    mass: 1.0,
+                    cluster_id: None,
+                    species_id: None,
+                    rare_trait: RareTrait::None,
+                    genome: Genome {
+                        perception: 0.2,
+                        hunger: 0.8,
+                        bonding: 1.0,
+                        volatility: 0.1,
+                        orbit: 0.1,
+                        membrane: 0.1,
+                        metabolism: 0.8,
+                        fertility: 0.8,
+                    },
+                });
+            }
+        }
+        let age = STRUCTURE_MATURITY_AGE + 1;
+        let old = measure_group(&(0..8).collect::<Vec<_>>(), &particles, age);
+        let mut tracker = ClusterTracker::new();
+        tracker.clusters.push(Cluster { id: 1, ..old });
+        let mut bank = SpeciesBank::new();
+        let events = tracker.update(&mut particles, &mut bank, age);
+        assert_eq!(events.splits, 1);
+        assert_eq!(tracker.clusters.len(), 2);
+        assert_eq!(tracker.clusters[0].id, 1);
+        assert_ne!(tracker.clusters[0].id, tracker.clusters[1].id);
+        assert_ne!(particles[0].cluster_id, particles[4].cluster_id);
     }
 }

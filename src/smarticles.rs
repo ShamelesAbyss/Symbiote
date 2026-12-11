@@ -1,21 +1,10 @@
 #![allow(dead_code)]
-//! Smarticle Morphogenesis
+//! Seeded local interaction rules for substrate morphogenesis.
 //!
-//! Phase 1 foundation file.
-//!
-//! This module is intentionally standalone right now.
-//! It is NOT plugged into the build yet.
-//!
-//! Purpose:
-//! - seeded cell-kind interaction rules
-//! - invisible push/pull morphogenesis math
-//! - no rendering
-//! - no UI
-//! - no dependencies
-//! - no automata behavior changes
-//!
-//! Later, automata.rs can map CellKind -> SmarticleRole and sample these
-//! rules to make substrate cells form more organic living structures.
+//! The automata map substrate cell kinds to these roles, sample neighboring
+//! interactions for growth and decay, and score candidate motility destinations.
+//! This module contains the interaction parameters and samples; grid updates,
+//! persistence, and rendering live elsewhere.
 
 pub const SMARTICLE_ROLE_COUNT: usize = 7;
 

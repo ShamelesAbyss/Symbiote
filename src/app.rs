@@ -20,13 +20,17 @@ use crate::{
 
 use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
-use std::{collections::VecDeque, fs, path::Path};
+use std::{
+    collections::{HashMap, VecDeque},
+    fs,
+    path::Path,
+};
 
 const ECOSYSTEM_PATH: &str = "memory/ecosystem_state.json";
 const ECOSYSTEM_SCHEMA_PATH: &str = "memory/ecosystem_schema.txt";
 const ECOSYSTEM_SCHEMA_VERSION: &str = "trunk-root-v1";
 
-pub const TRIBE_COUNT: usize = 8;
+pub const TRIBE_COUNT: usize = Tribe::COUNT;
 pub const PARTICLE_COUNT: usize = 576;
 pub const MAX_PARTICLES: usize = 1760;
 pub const MIN_PARTICLES: usize = 256;
@@ -82,6 +86,24 @@ impl Environment {
             Self::Storm => 0.82,
             Self::Drift => 1.28,
         }
+    }
+}
+
+struct ArchetypeLookup {
+    species: HashMap<u64, Archetype>,
+    clusters: HashMap<u64, Archetype>,
+}
+
+impl ArchetypeLookup {
+    fn for_particle(&self, particle: &Particle) -> Option<Archetype> {
+        particle
+            .cluster_id
+            .and_then(|id| self.clusters.get(&id).copied())
+            .or_else(|| {
+                particle
+                    .species_id
+                    .and_then(|id| self.species.get(&id).copied())
+            })
     }
 }
 
@@ -228,7 +250,12 @@ impl App {
                 self.pattern_field.strongest_kind().short()
             ));
         }
-        let archetype_lookup = self.build_archetype_lookup();
+        let lookup = self.build_archetype_lookup();
+        let archetype_lookup: Vec<_> = self
+            .particles
+            .iter()
+            .map(|p| lookup.for_particle(p))
+            .collect();
 
         let report = step_particles(
             &mut self.particles,
@@ -391,9 +418,7 @@ impl App {
         };
 
         for particle in self.particles.iter().step_by(step) {
-            let archetype = particle
-                .species_id
-                .and_then(|id| lookup.get(id as usize).copied().flatten());
+            let archetype = lookup.for_particle(particle);
 
             self.substrate.deposit_particle(particle, archetype);
         }
@@ -1154,27 +1179,21 @@ impl App {
         }
     }
 
-    fn build_archetype_lookup(&self) -> Vec<Option<Archetype>> {
-        let max_id = self.species_bank.next_id as usize + 1;
-        let mut lookup = vec![None; max_id];
-
-        for species in &self.species_bank.species {
-            if let Some(slot) = lookup.get_mut(species.id as usize) {
-                *slot = Some(species.archetype);
-            }
+    fn build_archetype_lookup(&self) -> ArchetypeLookup {
+        ArchetypeLookup {
+            species: self
+                .species_bank
+                .species
+                .iter()
+                .map(|species| (species.id, species.archetype))
+                .collect(),
+            clusters: self
+                .clusters
+                .clusters
+                .iter()
+                .filter_map(|cluster| Some((cluster.id, cluster.effective_archetype()?)))
+                .collect(),
         }
-
-        for cluster in &self.clusters.clusters {
-            if let (Some(species_id), Some(override_archetype)) =
-                (cluster.species_id, cluster.archetype_override)
-            {
-                if let Some(slot) = lookup.get_mut(species_id as usize) {
-                    *slot = Some(override_archetype);
-                }
-            }
-        }
-
-        lookup
     }
 
     fn load_ecosystem() -> Option<Self> {
@@ -1215,7 +1234,7 @@ impl App {
             tree_profile: TreeProfile::default(),
             matrix_pressure: 0.0,
             environment: state.environment,
-            events: VecDeque::from(state.events),
+            events: recent_events(state.events),
             camera_x: 0.0,
             camera_y: 0.0,
             camera_zoom: 1.0,
@@ -1366,20 +1385,8 @@ impl App {
         let mut counts = [0usize; 11];
 
         for particle in &self.particles {
-            let archetype = particle
-                .cluster_id
-                .and_then(|cluster_id| {
-                    self.clusters
-                        .clusters
-                        .iter()
-                        .find(|cluster| cluster.id == cluster_id)
-                        .and_then(|cluster| cluster.effective_archetype())
-                })
-                .or_else(|| {
-                    particle
-                        .species_id
-                        .and_then(|id| lookup.get(id as usize).copied().flatten())
-                })
+            let archetype = lookup
+                .for_particle(particle)
                 .unwrap_or_else(|| derive_archetype(particle.genome, particle.rare_trait, 1));
 
             counts[archetype.index()] += 1;
@@ -1533,9 +1540,30 @@ impl App {
     fn push_event(&mut self, msg: &str) {
         self.events.push_back(format!("[{}] {}", self.age, msg));
 
-        if self.events.len() > 9 {
-            self.events.pop_front();
-        }
+        self.events
+            .drain(..self.events.len().saturating_sub(EVENT_HISTORY_LIMIT));
+    }
+}
+
+const EVENT_HISTORY_LIMIT: usize = 9;
+
+fn recent_events(mut events: Vec<String>) -> VecDeque<String> {
+    let cutoff = events.len().saturating_sub(EVENT_HISTORY_LIMIT);
+    events.drain(..cutoff);
+    VecDeque::from(events)
+}
+
+#[cfg(test)]
+mod runtime_history_tests {
+    use super::{recent_events, EVENT_HISTORY_LIMIT};
+
+    #[test]
+    fn legacy_history_retains_only_latest_entries_in_order() {
+        let events = recent_events((0..20).map(|i| i.to_string()).collect());
+        assert_eq!(events.len(), EVENT_HISTORY_LIMIT);
+        assert_eq!(events.front().map(String::as_str), Some("11"));
+        assert_eq!(events.back().map(String::as_str), Some("19"));
+        assert!(recent_events(Vec::new()).is_empty());
     }
 }
 
@@ -1563,4 +1591,50 @@ fn now_seed() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64
+}
+
+#[cfg(test)]
+mod foundation_tests {
+    use super::*;
+
+    #[test]
+    fn cluster_override_does_not_affect_other_members_of_same_species() {
+        let lookup = ArchetypeLookup {
+            species: HashMap::from([(7, Archetype::Harvester)]),
+            clusters: HashMap::from([(11, Archetype::Reaper)]),
+        };
+        let mut particle = Particle {
+            x: 0.0,
+            y: 0.0,
+            vx: 0.0,
+            vy: 0.0,
+            tribe: Tribe::Moss,
+            age: 0,
+            health: 1.0,
+            energy: 1.0,
+            mass: 1.0,
+            cluster_id: Some(11),
+            species_id: Some(7),
+            rare_trait: RareTrait::None,
+            genome: Genome {
+                perception: 0.2,
+                hunger: 0.8,
+                bonding: 1.0,
+                volatility: 0.1,
+                orbit: 0.1,
+                membrane: 0.1,
+                metabolism: 0.8,
+                fertility: 0.8,
+            },
+        };
+        assert!(matches!(
+            lookup.for_particle(&particle),
+            Some(Archetype::Reaper)
+        ));
+        particle.cluster_id = Some(12);
+        assert!(matches!(
+            lookup.for_particle(&particle),
+            Some(Archetype::Harvester)
+        ));
+    }
 }
