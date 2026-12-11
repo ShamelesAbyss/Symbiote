@@ -52,7 +52,12 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+          clippy_args=(-- -D warnings)
+          if [[ "$GITHUB_REF" == refs/heads/cambrian/ascension-packaging ]]; then
+            echo "::notice::Packaging rehearsal reports Clippy warnings; integration still denies them."
+            clippy_args=()
+          fi
+          cargo clippy --locked --target "$TARGET" --all-targets "${clippy_args[@]}"
           cargo test --locked --target "$TARGET" --all-targets
           cargo build --locked --target "$TARGET" --release
       - name: Assemble candidate source manifest
