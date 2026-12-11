@@ -27,6 +27,11 @@ No browser, desktop framework or required GPU. Just a native Rust terminal obser
 
 *The hero and diagrams are original conceptual artwork, not captured simulation frames.*
 
+<figure>
+  <img src="docs/media/ascension-estuary.svg" alt="Seed 5701 Estuary at tick 512: four groups of bonded particles near the edges with an open center" width="100%"/>
+  <figcaption>Actual Chronicle snapshot rendered from particle and bond coordinates, not concept art.</figcaption>
+</figure>
+
 <p align="center"><img src="assets/brand/symbiote-divider.svg" alt="" width="100%"/></p>
 
 ## Get Symbiote
@@ -41,8 +46,8 @@ cargo run --release
 
 | Environment | How to run |
 |---|---|
-| Windows | Windows Terminal or another Unicode-capable terminal; build with Cargo |
-| Linux / macOS | Native terminal; build with Cargo |
+| Windows | Windows Terminal or another Unicode-capable terminal; x64 EXE/ZIP or Cargo |
+| Linux / macOS | Linux x86_64 archive on supported glibc systems; Cargo on macOS or other hosts |
 | Android / Termux | CPU source-build target; use a sufficiently large terminal viewport |
 
 <details>
@@ -56,11 +61,11 @@ cd Symbiote
 cargo run --release
 ```
 
-The source includes a small-terminal warning. Use at least 50 columns × 20 rows; a substantially larger terminal provides a better view of the habitat and side panels. Android hardware compatibility has not been independently validated in this documentation pass.
+The compact habitat view needs at least 28 columns × 10 rows; use 50 × 20 or larger for the panel layout. Android hardware and Termux font rendering are not independently certified.
 
 </details>
 
-[Latest release: v0.21.0](https://github.com/ShamelesAbyss/Symbiote/releases/tag/v0.21.0) is **Smarticle Morphogenesis + Closed-Loop Substrate**. The GitHub release has no attached compiled executables; build from source. No Windows GUI, APK or packaged GPU runtime is distributed by this repository at the audited revision.
+See [GitHub Releases](https://github.com/ShamelesAbyss/Symbiote/releases/latest) for portable **Cambrian Ascension** builds and SHA-256 checksums. These are native terminal binaries, not a Windows GUI, APK or GPU runtime. Back up your `memory/` directory before testing an existing world.
 
 <p align="center"><img src="assets/brand/symbiote-divider.svg" alt="" width="100%"/></p>
 
@@ -117,7 +122,7 @@ The eleven roles are derived from genomes, rare traits, cluster characteristics 
 | `♻` | **Harvester** | Resource extraction and substrate consumption. |
 | `Ω` | **Reaper** | Predation on harvesters and population pressure. |
 
-The evolutionary progression is **primitive particles → differentiated archetypes → inherited lineages → mature populations → axiom-imprinted descendants**. Higher-order cathedral lifeforms remain a future research direction, rather than a completed system.
+The evolutionary progression is **primitive particles → differentiated archetypes → inherited lineages → mature populations → axiom-imprinted descendants**. The Cathedral experiment measures connected and differentiated bodies, buds and their observed ancestry. It does not script species or guarantee the emergence of named lifeforms.
 
 <p align="center"><img src="assets/brand/symbiote-divider.svg" alt="" width="100%"/></p>
 
@@ -132,7 +137,12 @@ Use the camera to explore localized structures while the ecosystem continues evo
 | `Space` | Pause / resume |
 | `+` or `=` / `-` | Increase / decrease simulation speed |
 | Arrow keys | Pan camera |
-| Mouse wheel | Zoom in / out |
+| Mouse wheel or `[` / `]` | Zoom in / out |
+| `b` / `p` / `h` | Braille raster, palette, high contrast |
+| `f` / `v` | Full habitat view, minimap |
+| `i` / `Tab` / `Enter` | Inspect, select, track a living entity |
+| `m` / `s` / `c` | Morphogenesis, Symbiosis, Cathedral (requires bonds) |
+| `g` / `G` | Gaia on/off, cycle supported climates |
 | `0` | Reset camera |
 | `r` | Reset the current ecosystem |
 | `n` | Generate a new world seed |
@@ -148,14 +158,19 @@ Symbiote attempts to restore an existing ecosystem at startup. It saves on reset
 
 ```text
 memory/
-├── ecosystem_state.json   # particles, rules, clusters, species, substrate, ecology
-├── ecosystem_schema.txt   # compatibility marker
-└── session_memory.json    # long-run statistics and adaptive telemetry
+├── chronicle/   # validated generation pair and named archives
+└── session_memory.json
 ```
 
-The saved ecosystem also includes seed, age, generation, environment, events and timing. The PatternField, Axiom Lattice, Smarticle rule field and camera are reconstructed on restore rather than serialized verbatim. Persistence therefore means **continuing a world**, not guaranteed bit-for-bit replay of every transient field.
+Chronicle snapshots preserve the pattern field, both Axiom buffers, Smarticle rules, and bounded cell and colony histories. Opt-in experiments are versioned separately within the archive envelope. Legacy worlds can be imported, and a rejected latest generation opens its previous valid save in protected mode when available. File publication depends on filesystem hard links; keep independent backups.
 
-The current implementation writes JSON directly and suppresses save errors at the top-level checkpoint caller. It is not crash-atomic. Keep backups of valuable experiments, and do not rely on the files as a transactional archive.
+```sh
+symbiote archive save first-world
+symbiote archive inspect first-world --output observation.json
+symbiote experiment sweep --seeds 7,8 --scenarios off,estuary --steps 600 --every 60 --workers 2 --output paired-trials
+```
+
+Experiments write only new output directories, with CSV, JSON and reopenable world endpoints. Replay tests are same-host, not a cross-platform bitwise guarantee. See the [Cambrian engineering ledger](docs/CAMBRIAN.md) for limits and verification.
 
 <p align="center"><img src="assets/brand/symbiote-divider.svg" alt="" width="100%"/></p>
 
@@ -187,7 +202,7 @@ cargo clippy --all-targets
 cargo test
 ```
 
-At the audited v0.21.0 revision, no automated test functions, integration-test directory or GitHub Actions workflow were present. These commands are suggested local checks, not newly verified results. The repository does not yet provide a headless CLI, WGPU backend or published reproducible performance benchmark.
+Windows/Linux CI checks formatting, Clippy, tests, optimized builds, archive safety and isolated experiment replay. The [Velocity benchmark](docs/VELOCITY.md) compares the native spatial index with its CPU reference on matched seeds. No WGPU backend is required.
 
 <p align="center"><img src="assets/brand/symbiote-divider.svg" alt="" width="100%"/></p>
 
@@ -195,6 +210,7 @@ At the audited v0.21.0 revision, no automated test functions, integration-test d
 
 | Release | Focus |
 |---|---|
+| [v0.22.0](https://github.com/ShamelesAbyss/Symbiote/releases/tag/v0.22.0) | Cambrian Ascension: replayable worlds, bonded bodies, living climates and headless experiments |
 | [v0.21.0](https://github.com/ShamelesAbyss/Symbiote/releases/tag/v0.21.0) | Smarticle morphogenesis, eight-way motility and closed-loop substrate |
 | [v0.20.1](https://github.com/ShamelesAbyss/Symbiote/releases/tag/v0.20.1) | Genesis lockdown, natural reproduction and extinction recovery |
 | [v0.20.0](https://github.com/ShamelesAbyss/Symbiote/releases/tag/v0.20.0) | Differentiated archetype behavior and inheritance |
@@ -208,7 +224,7 @@ At the audited v0.21.0 revision, no automated test functions, integration-test d
 
 ### Research directions
 
-Future work could investigate deeper Smarticle interactions, higher-order structures, more diverse inherited behaviors, deterministic headless experimentation, crash-safe persistence and sustained performance validation. These are opportunities, not shipped claims.
+Open questions include which structures persist over long experiments, how much results vary between seed populations, and what deeper Smarticle interactions change. The new tools make those questions easier to test; they do not settle them.
 
 ## Philosophy
 

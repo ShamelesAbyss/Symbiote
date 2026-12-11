@@ -254,7 +254,7 @@ impl PatternField {
             cell.decay(self.config);
         }
 
-        if self.config.diffusion > 0.0 && self.tick % 3 == 0 {
+        if self.config.diffusion > 0.0 && self.tick.is_multiple_of(3) {
             self.diffuse();
         }
     }

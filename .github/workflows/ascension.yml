@@ -1,0 +1,167 @@
+name: Ascension candidate
+
+on:
+  push:
+    branches: [main, 'cambrian/ascension']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: Package and verify (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2022
+            platform: windows-x64
+            target: x86_64-pc-windows-msvc
+          - runner: ubuntu-24.04
+            platform: linux-x86_64
+            target: x86_64-unknown-linux-gnu
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+      PLATFORM: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify source and memorial
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          base=b4b937770f8a18091d2172aaba77fc37dd0ccb21
+          extract() {
+            git show "$1:README.md" | sed -n '/^### In Loving Memory of Ashlan Haley Rapponotti$/,/^\*\*Forever loved\. Forever missed\. Forever remembered\.\*\* 💜$/p'
+          }
+          extract "$base" > baseline-memorial
+          extract HEAD > current-memorial
+          test -s baseline-memorial
+          cmp baseline-memorial current-memorial
+          git diff --exit-code "$base" HEAD -- assets/brand
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Check release target and run all tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked --target "$TARGET" --all-targets -- -D warnings
+          cargo test --locked --target "$TARGET" --all-targets
+          cargo build --locked --target "$TARGET" --release
+      - name: Assemble candidate source manifest
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir dist package-stage package-extracted
+          printf 'source_commit=%s\ntarget=%s\nrunner_os=%s\nrunner_arch=%s\n' \
+            "$GITHUB_SHA" "$TARGET" "$RUNNER_OS" "$RUNNER_ARCH" > package-stage/BUILD-INFO.txt
+          rustc --version >> package-stage/BUILD-INFO.txt
+          cp LICENSE package-stage
+          cp package-stage/BUILD-INFO.txt "dist/BUILD-INFO-$PLATFORM.txt"
+      - name: Package Windows x64, verify PE and recreate from ZIP
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          Copy-Item "target/$env:TARGET/release/symbiote.exe" dist/symbiote-windows-x64.exe
+          Copy-Item dist/symbiote-windows-x64.exe package-stage/symbiote.exe
+          Compress-Archive -Path package-stage/* -DestinationPath dist/symbiote-windows-x64-portable.zip
+          Expand-Archive -Path dist/symbiote-windows-x64-portable.zip -DestinationPath package-extracted
+          $exe = Get-Item package-extracted/symbiote.exe
+          $pe = [IO.BinaryReader]::new([IO.File]::OpenRead($exe.FullName))
+          try {
+            if ($pe.ReadUInt16() -ne 0x5a4d) { throw 'Missing DOS signature' }
+            $pe.BaseStream.Position = 0x3c
+            $pe.BaseStream.Position = $pe.ReadUInt32()
+            if ($pe.ReadUInt32() -ne 0x4550 -or $pe.ReadUInt16() -ne 0x8664) {
+              throw 'Expected AMD64 Portable Executable'
+            }
+          } finally { $pe.Dispose() }
+          $standalone = Get-FileHash dist/symbiote-windows-x64.exe -Algorithm SHA256
+          $extracted = Get-FileHash $exe.FullName -Algorithm SHA256
+          if ($standalone.Hash -ne $extracted.Hash) { throw 'Packaged EXE differs from standalone EXE' }
+      - name: Package Linux x86_64, verify ELF and recreate from tar.gz
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cp "target/$TARGET/release/symbiote" package-stage
+          LC_ALL=C ldd --version > package-stage/ABI.txt
+          tar -C package-stage -czf dist/symbiote-linux-x86_64.tar.gz symbiote LICENSE BUILD-INFO.txt ABI.txt
+          tar -C package-extracted -xzf dist/symbiote-linux-x86_64.tar.gz
+          LC_ALL=C readelf -h package-extracted/symbiote > elf.header
+          grep -Eq 'Class: *ELF64' elf.header
+          grep -Eq 'Machine: *Advanced Micro Devices X86-64' elf.header
+          cmp "target/$TARGET/release/symbiote" package-extracted/symbiote
+      - name: Exercise the actual extracted release executable
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin=package-extracted/symbiote
+          if [[ "$RUNNER_OS" == Windows ]]; then bin+=.exe; fi
+          cmp package-stage/BUILD-INFO.txt package-extracted/BUILD-INFO.txt
+          cmp LICENSE package-extracted/LICENSE
+          bash scripts/check-velocity-parity.sh "$bin"
+          bash scripts/experiment-smoke.sh "$bin"
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            bash scripts/terminal-smoke.sh "$bin"
+          else
+            bash scripts/experiment-smoke.sh dist/symbiote-windows-x64.exe
+          fi
+      - name: Long-run and memory verification using the extracted Linux package
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          bash scripts/release-soak.sh package-extracted/symbiote ascension-linux-soak full
+          cp ascension-linux-soak/verification-summary.json dist/VERIFICATION-linux-x86_64.json
+      - name: Generate and verify release asset SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          if [[ "$RUNNER_OS" == Windows ]]; then
+            assets=(symbiote-windows-x64.exe symbiote-windows-x64-portable.zip)
+          else
+            assets=(symbiote-linux-x86_64.tar.gz)
+          fi
+          sha256sum "${assets[@]}" > "SHA256SUMS-$PLATFORM.txt"
+          sha256sum --check --strict "SHA256SUMS-$PLATFORM.txt"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ascension-${{ matrix.platform }}
+          path: dist/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+
+  promote:
+    name: Promote certified release (main only)
+    needs: package
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && github.repository == 'ShamelesAbyss/Symbiote'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: ascension-*
+          path: release-work
+      - name: Verify exact package checksums and promote only the explicit release marker
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash scripts/promote-ascension.sh

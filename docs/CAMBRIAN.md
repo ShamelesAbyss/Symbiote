@@ -148,7 +148,7 @@ The Linux test exercises a real terminal at tiny, compact, and normal sizes, wit
 
 Observatory passed exact Windows/Linux push and PR CI at `57f7c64` with 109 tests each, default-world parity, and real Linux terminal resize/Braille/inspection/export checks. Merged as `5fbac38c9da22d8c8f4a067d331ed9d8df57b0c6`. No release.
 
-## IX · Multiverse (in progress)
+## IX · Multiverse (complete)
 
 Build a true headless, isolated laboratory. Primordia's headless entry point was reviewed for useful experimental conventions: fixed seed, explicit field size, fixed ticks, periodic measurements, and no writes to interactive saves. Symbiote keeps its own particle/Chronicle engine and measures its own ecology; it does not import Primordia's Lenia metrics, physics, or dependencies. Use shared seeds across variants, record all parameters, report legacy automatic remnant reseeding separately from sustained survival, and make every archived endpoint reopenable.
 
@@ -159,3 +159,20 @@ Build a true headless, isolated laboratory. Primordia's headless entry point was
 Each new output folder contains `metrics.csv`, a versioned `report.json`, and native JSON Chronicle endpoints that can be imported and reopened with existing archive commands. No ordinary saves or prior experiment files are overwritten. Measured values include founder survival, population minima, classified species richness and Shannon diversity, committed life events and legacy remnant reseeds, and actual bonded shapes/ancestry when enabled. An engine reseed is distinct from a zero population observed at the end of a tick; short trials do not establish long-term survival rates. The trajectory report contains deterministic measurements, not throughput claims.
 
 Local Linux: 118 Rust tests include serial versus parallel byte equality, true climate divergence at a matched seed, rejected budgets, exact endpoint replay, and a real remnant fallback after a fixture with six recorded deaths. The actual release-mode CLI produced four paired-seed endpoints with matching CSV and snapshot bytes at one versus two workers, refused an existing output, and imported the requested Temperate endpoint without creating an ordinary save. The same CLI smoke now runs on Windows and Linux in CI. No release until Ascension.
+
+
+Exact Windows/Linux CI passed at `2527f54`, including all 118 tests and a real CLI sweep verifying archive equality at one and two workers, read-only isolation, and import. Merged as `617618cd52e0f645d69e30ba5dc0ec9c2cb5c611`. No release before the certification gates.
+
+## X · Ascension (in progress)
+
+Certify v0.22.0 with locked Rust builds on Windows and Linux, executable and extracted-package smoke, measured long runs and bounded samples, same-host CPU reference parity, corruption and migration fixtures, and checksums. Production owner settings remain untouched. The release workflow may only promote a certified target revision. The original branding files and the complete memorial tail must match the baseline bytes.
+
+The [Estuary capture](media/ascension-estuary.svg) is a projection of actual particle coordinates and bond endpoints from the merged Multiverse engine `617618c`, not a rendering of invented organisms. It records 525 particles and 1,013 bonds at tick 512:
+
+```sh
+symbiote experiment run --seed 5701 --steps 512 --every 128 --population 576 --width 64 --height 36 --scenario estuary --morphology --symbiosis --cathedral --output estuary-capture
+```
+
+### Ascension certification candidate
+
+Ascension addresses the inherited lint failures rather than muting them. Floating-point min/max stages that intentionally treat NaN are preserved, as are kernel interaction order and the independent CPU reference. Source and lockfile version are 0.22.0. The separately [recorded Linux soak](ASCENSION-VERIFICATION.md) was run on the exact preceding Multiverse commit and is not a checksum record for the release packages. Candidate CI reruns the Linux verification using the extracted package, rechecks seed/census and archive parity, verifies Windows PE and Linux ELF architecture, and exercises both packaged executables. No public promotion without an explicit release marker added after candidate verification.

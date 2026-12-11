@@ -234,15 +234,15 @@ pub fn derive_archetype(genome: Genome, rare_trait: RareTrait, size: usize) -> A
         Archetype::Leviathan
     } else if genome.membrane > 0.58 && genome.bonding > 0.58 && size > 4 {
         Archetype::Architect
-    } else if genome.membrane > 0.34 && genome.fertility > 0.62 && genome.metabolism < 0.055 {
-        Archetype::Mycelial
-    } else if pressure.birth && genome.membrane > 0.30 && genome.fertility > 0.60 {
+    } else if (genome.membrane > 0.34 && genome.fertility > 0.62 && genome.metabolism < 0.055)
+        || (pressure.birth && genome.membrane > 0.30 && genome.fertility > 0.60)
+    {
         Archetype::Mycelial
     } else if pressure.birth && genome.orbit > 0.58 && genome.perception > 0.182 {
         Archetype::Orbiter
-    } else if pressure.birth && genome.bonding > 0.84 {
-        Archetype::Swarmer
-    } else if genome.bonding > 1.02 && genome.volatility < 1.55 && genome.hunger < 0.026 {
+    } else if (pressure.birth && genome.bonding > 0.84)
+        || (genome.bonding > 1.02 && genome.volatility < 1.55 && genome.hunger < 0.026)
+    {
         Archetype::Swarmer
     } else if pressure.overcrowded && genome.volatility > 1.22 && genome.hunger > 0.015 {
         Archetype::Hunter

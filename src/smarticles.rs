@@ -79,9 +79,9 @@ impl SmarticleField {
     pub fn from_seed(seed: u64) -> Self {
         let mut rules = [[SmarticleRule::default(); SMARTICLE_ROLE_COUNT]; SMARTICLE_ROLE_COUNT];
 
-        for source in 0..SMARTICLE_ROLE_COUNT {
-            for target in 0..SMARTICLE_ROLE_COUNT {
-                rules[source][target] = seeded_rule(seed, source, target);
+        for (source, row) in rules.iter_mut().enumerate() {
+            for (target, rule) in row.iter_mut().enumerate() {
+                *rule = seeded_rule(seed, source, target);
             }
         }
 

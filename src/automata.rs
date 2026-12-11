@@ -233,7 +233,9 @@ impl CellularAutomata {
                     y,
                 );
                 let morph_bias: f32 = morph_sample.growth_bias;
-                let morph_stability: f32 = morph_bias.max(0.0_f32).min(1.0_f32);
+                // A NaN bias is treated as zero by max; clamp alone would retain NaN.
+                let nonnegative_morph_bias = morph_bias.max(0.0_f32);
+                let morph_stability = nonnegative_morph_bias.min(1.0_f32);
                 let morph_decay_guard: f32 = morph_sample
                     .decay_bias
                     .max(morph_bias * 0.65_f32)
@@ -261,10 +263,8 @@ impl CellularAutomata {
                 if soft_root_target
                     && self.should_grow_trunk_root(
                         &snapshot,
-                        x,
-                        y,
-                        root_count,
-                        root_cap,
+                        (x, y),
+                        (root_count, root_cap),
                         root_neighbors,
                         neighbors,
                         root_seed_roll,
@@ -285,10 +285,8 @@ impl CellularAutomata {
 
                         if self.should_grow_trunk_root(
                             &snapshot,
-                            x,
-                            y,
-                            root_count,
-                            root_cap,
+                            (x, y),
+                            (root_count, root_cap),
                             root_neighbors,
                             neighbors,
                             seed_roll,
@@ -354,12 +352,11 @@ impl CellularAutomata {
                             next.signal.danger = (next.signal.danger + 0.18).clamp(0.0, 1.0);
                         } else if root_neighbors > 0
                             && recovery_mode
-                            && neighbors >= 1
-                            && neighbors <= 4
+                            && (1..=4).contains(&neighbors)
                         {
                             next.energy = (cell.energy + 0.35).min(85.0);
                             next.signal.growth = (next.signal.growth + 0.03).clamp(0.0, 1.0);
-                        } else if (neighbors < 2 || neighbors > 3)
+                        } else if !(2..=3).contains(&neighbors)
                             && cell.age > 18
                             && morph_bias < 0.16
                         {
@@ -404,7 +401,7 @@ impl CellularAutomata {
                         } else if root_neighbors > 0 && recovery_mode && nutrient_neighbors > 0 {
                             next.kind = CellKind::Life;
                             next.energy = 52.0;
-                        } else if (neighbors < 2 || neighbors > 4)
+                        } else if !(2..=4).contains(&neighbors)
                             && cell.age > 18
                             && morph_bias < 0.16
                         {
@@ -954,10 +951,8 @@ impl CellularAutomata {
     fn should_grow_trunk_root(
         &self,
         snapshot: &[Cell],
-        x: usize,
-        y: usize,
-        root_count: usize,
-        root_cap: usize,
+        (x, y): (usize, usize),
+        (root_count, root_cap): (usize, usize),
         root_neighbors: usize,
         alive_neighbors: usize,
         seed_roll: usize,
@@ -1015,7 +1010,7 @@ impl CellularAutomata {
         };
 
         let phase = hash(self.seed ^ 0x51A7_EEAF ^ self.cycle, x, y) as u64;
-        if (self.cycle + phase) % growth_cadence != 0 {
+        if !(self.cycle + phase).is_multiple_of(growth_cadence) {
             return false;
         }
 
@@ -1031,8 +1026,7 @@ impl CellularAutomata {
             diagonal_parent,
             near_wall && lateral_parent,
             u32::from(parent_age),
-            root_count,
-            root_cap,
+            (root_count, root_cap),
         );
 
         seed_roll < pressure
