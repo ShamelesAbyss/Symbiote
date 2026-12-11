@@ -150,3 +150,58 @@ grep -q '"version":6' gaia.json
 grep -q '"gaia"' gaia-history.json
 grep -qi '"arid"' gaia-history.json
 echo "Gaia opt-in, preset selection, save, reopen, and archive report passed."
+
+# Exercise live viewport resize and restoration in an isolated disposable terminal.
+mkdir ../observatory-world
+cd ../observatory-world
+(
+  for _ in $(seq 1 60); do
+    [[ -s pty-device ]] && break
+    sleep 0.05
+  done
+  pty=$(cat pty-device)
+  [[ "$pty" =~ ^/dev/pts/[0-9]+$ ]]
+  sleep 0.3
+  stty -F "$pty" rows 8 cols 24
+  sleep 0.4
+  stty -F "$pty" rows 16 cols 44
+  sleep 0.4
+  stty -F "$pty" rows 40 cols 118
+  sleep 0.4
+  printf h
+  sleep 0.25
+  printf 'fvi	'
+  sleep 0.25
+  printf b
+  sleep 0.55
+  printf q
+) | timeout 18s script --quiet --return --flush \
+  --command 'tty > pty-device; stty rows 34 cols 118; exec "$SYMBIOTE_SMOKE_BIN"' resized.log >/dev/null
+# Ratatui may render spaces as cursor movement rather than literal bytes.
+# Strip CSI controls before testing the visible markers.
+esc=$(printf '\033')
+sed -E "s/${esc}\\[[0-9;:?]*[A-Za-z]//g" resized.log > resized-ui.log
+grep -aqE 'Terminal[[:space:]]*too[[:space:]]*small[.]' resized-ui.log
+grep -aqF 'CONTRAST' resized-ui.log
+grep -aqF 'FULLS' resized-ui.log
+grep -aqF 'HABITAT' resized-ui.log
+grep -aqF 'BRAILLE' resized-ui.log
+grep -aqF 'OBSERVER' resized-ui.log
+grep -aqF 'MAP' resized-ui.log
+LC_ALL=C.UTF-8 grep -aqP '[\x{2801}-\x{28ff}]' resized-ui.log
+grep -aqF $'\033[?1049l' resized.log
+grep -aqF $'\033[?25h' resized.log
+echo "Observatory small-terminal resize and terminal mode restoration passed."
+
+# The CLI inspector reads actual state and must never clobber an existing report.
+"$SYMBIOTE_SMOKE_BIN" archive inspect --output viewport.json --entity 1
+grep -q '"schema_version"' viewport.json
+grep -q '"samples"' viewport.json
+grep -q '"selected"' viewport.json
+cp viewport.json expected-viewport.json
+if "$SYMBIOTE_SMOKE_BIN" archive inspect --output viewport.json --entity 1; then
+  echo "Observatory inspection overwrote an existing report" >&2
+  exit 1
+fi
+cmp viewport.json expected-viewport.json
+echo "Observatory scientific export and overwrite refusal passed."

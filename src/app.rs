@@ -1,3 +1,4 @@
+use crate::observatory_metrics::{self, EntityInspection, ObservatoryExport, ObservatoryHistory};
 use crate::observer::ObserverState;
 use crate::{
     automata::CellularAutomata,
@@ -551,6 +552,7 @@ pub struct App {
     pub age: u64,
     pub generation: u64,
     pub observer: ObserverState,
+    observatory_history: ObservatoryHistory,
     pub energy: f32,
     pub cohesion: f32,
     pub chaos: f32,
@@ -716,6 +718,7 @@ impl App {
             age: 0,
             generation: 0,
             observer: ObserverState::new(120),
+            observatory_history: ObservatoryHistory::default(),
             energy: 0.0,
             cohesion: 0.0,
             chaos: 0.0,
@@ -1213,8 +1216,103 @@ impl App {
         slot.last = Some(ledger);
     }
 
+    pub fn observatory_history(&self) -> &ObservatoryHistory {
+        &self.observatory_history
+    }
+
+    pub fn inspect_entity(&self, id: EntityId) -> Option<EntityInspection> {
+        observatory_metrics::inspect(&self.particles, &self.lineage, id)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn test_archive_fixture() -> Vec<u8> {
+        crate::chronicle_schema::encode(&Self::benchmark_world(12, 5).snapshot()).unwrap()
+    }
+
+    pub(crate) fn observatory_export(
+        &self,
+        entity: Option<u64>,
+    ) -> anyhow::Result<ObservatoryExport> {
+        let selected = if let Some(id) = entity {
+            let stable = self
+                .particles
+                .iter()
+                .filter_map(|p| p.entity_id)
+                .find(|e| e.get() == id)
+                .ok_or_else(|| {
+                    anyhow::anyhow!("entity {id} is not alive in the inspected snapshot")
+                })?;
+            Some(
+                self.inspect_entity(stable)
+                    .ok_or_else(|| anyhow::anyhow!("entity {id} could not be inspected"))?,
+            )
+        } else {
+            None
+        };
+        let mut history = ObservatoryHistory::default();
+        // Archives contain a saved state, not unrecorded earlier display samples.
+        history.record(self.age, &self.particles);
+        Ok(ObservatoryExport::new(self.age, &history, selected))
+    }
+
+    pub fn sample_observatory(&mut self) {
+        self.observatory_history.record(self.age, &self.particles);
+    }
+
+    pub fn cycle_observed_entity(&mut self, backwards: bool) {
+        let mut ids: Vec<_> = self.particles.iter().filter_map(|p| p.entity_id).collect();
+        ids.sort_unstable();
+        let prior = self.observer.selected_entity();
+        let next = if backwards {
+            prior
+                .and_then(|id| ids.iter().rev().find(|&&candidate| candidate < id))
+                .or_else(|| ids.last())
+        } else {
+            prior
+                .and_then(|id| ids.iter().find(|&&candidate| candidate > id))
+                .or_else(|| ids.first())
+        };
+        self.observer.select_entity(next.copied());
+        if next.is_some() {
+            self.observer.show_inspector();
+        }
+        self.refresh_observed_entity();
+    }
+
+    pub fn toggle_entity_tracking(&mut self) {
+        if self.observer.selected_entity().is_none() {
+            let (left, right, top, bottom) = self.observer.bounds();
+            let center = ((left + right) * 0.5, (top + bottom) * 0.5);
+            if let Some(id) =
+                observatory_metrics::pick_entity(&self.particles, center.0, center.1, 4.0)
+            {
+                self.observer.select_entity(Some(id));
+                self.observer.show_inspector();
+            } else {
+                self.cycle_observed_entity(false);
+            }
+        }
+        self.observer.toggle_tracking();
+        self.refresh_observed_entity();
+    }
+
+    fn refresh_observed_entity(&mut self) {
+        let Some(id) = self.observer.selected_entity() else {
+            return;
+        };
+        if let Some(p) = self.particles.iter().find(|p| p.entity_id == Some(id)) {
+            self.observer.follow_entity_at(p.x, p.y);
+        } else {
+            self.observer.select_entity(None);
+        }
+    }
+
     pub fn step(&mut self) {
         self.step_inner(None, false);
+        if self.age % 12 == 0 {
+            self.sample_observatory();
+        }
+        self.refresh_observed_entity();
     }
 
     pub(crate) fn measured_step(&mut self, reference: bool) -> std::time::Duration {
@@ -2119,6 +2217,8 @@ impl App {
         // A reseed starts a distinct simulation history, not a mass ecological death.
         self.lineage = LineageLedger::default();
         self.colony_history = ColonyHistory::default();
+        self.observatory_history = ObservatoryHistory::default();
+        self.observer.select_entity(None);
         // Reset graph identity before the lineage allocator can reuse IDs. Keep only
         // a currently enabled preference for the new world; paused old history is gone.
         self.morphology = self.morphology_enabled().then(|| MorphologyState {
@@ -2180,6 +2280,7 @@ impl App {
         self.measure_matrix();
         self.push_event("particle field reseeded across full dish");
         self.push_event("trunk-root substrate reseeded from bottom band");
+        self.sample_observatory();
     }
 
     fn reseed_extinction_remnant(&mut self) {
@@ -2601,6 +2702,7 @@ impl App {
             age: state.age,
             generation: state.generation,
             observer: ObserverState::new(state.tick_ms),
+            observatory_history: ObservatoryHistory::default(),
             energy: 0.0,
             cohesion: 0.0,
             chaos: 0.0,
@@ -3542,6 +3644,42 @@ mod chronicle_tests {
         assert_eq!(restored.gaia_scenario(), Some(GaiaScenario::Estuary));
         restored.cycle_gaia_scenario();
         assert_eq!(restored.gaia_stage(), Some(cached_temperate));
+    }
+
+    #[test]
+    fn observatory_selection_tracks_real_live_entities_without_altering_archive() {
+        let mut world = App::benchmark_world(881, 3);
+        let before = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        assert_eq!(world.observatory_history().samples().len(), 1);
+        world.cycle_observed_entity(false);
+        let first = world.observer.selected_entity().unwrap();
+        assert!(world.inspect_entity(first).is_some());
+        assert!(world.observer.inspector_enabled());
+        world.cycle_observed_entity(false);
+        assert!(world.observer.selected_entity().unwrap() > first);
+        world.cycle_observed_entity(true);
+        assert_eq!(world.observer.selected_entity(), Some(first));
+        world.toggle_entity_tracking();
+        assert!(world.observer.tracking());
+        assert!(world.observer.bounds().1 - world.observer.bounds().0 < 2.4);
+        world.observer.pan_right();
+        assert!(!world.observer.tracking());
+        world.observer.toggle_braille();
+        world.observer.toggle_high_contrast();
+        world.observer.toggle_fullscreen_habitat();
+        world.observer.toggle_minimap();
+        world.observer.cycle_palette();
+        assert_same_archive(
+            &before,
+            &crate::chronicle_schema::encode(&world.snapshot()).unwrap(),
+        );
+
+        world.toggle_entity_tracking();
+        world.particles.retain(|p| p.entity_id != Some(first));
+        world.refresh_observed_entity();
+        assert_eq!(world.observer.selected_entity(), None);
+        assert!(!world.observer.tracking());
+        assert!(world.observatory_export(Some(first.get())).is_err());
     }
 
     #[test]

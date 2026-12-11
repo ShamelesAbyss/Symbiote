@@ -1,11 +1,41 @@
 //! Terminal observatory controls, separate from ecological stepping.
 
+use crate::lineage::EntityId;
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum ObserverPalette {
+    #[default]
+    Classic,
+    Ember,
+    Ocean,
+    Mono,
+}
+
+impl ObserverPalette {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Ember => "Ember",
+            Self::Ocean => "Ocean",
+            Self::Mono => "Mono",
+        }
+    }
+}
+
 pub struct ObserverState {
     x: f32,
     y: f32,
     zoom: f32,
     paused: bool,
     tick_ms: u64,
+    braille: bool,
+    high_contrast: bool,
+    fullscreen: bool,
+    minimap: bool,
+    inspector: bool,
+    palette: ObserverPalette,
+    selected: Option<EntityId>,
+    tracking: bool,
 }
 
 impl ObserverState {
@@ -16,6 +46,90 @@ impl ObserverState {
             zoom: 1.0,
             paused: false,
             tick_ms: tick_ms.clamp(4, 220),
+            braille: false,
+            high_contrast: false,
+            fullscreen: false,
+            minimap: false,
+            inspector: false,
+            palette: ObserverPalette::default(),
+            selected: None,
+            tracking: false,
+        }
+    }
+
+    pub fn braille_enabled(&self) -> bool {
+        self.braille
+    }
+    pub fn high_contrast(&self) -> bool {
+        self.high_contrast
+    }
+    pub fn fullscreen_habitat(&self) -> bool {
+        self.fullscreen
+    }
+    pub fn minimap_enabled(&self) -> bool {
+        self.minimap
+    }
+    pub fn inspector_enabled(&self) -> bool {
+        self.inspector
+    }
+    pub fn palette(&self) -> ObserverPalette {
+        self.palette
+    }
+    pub fn selected_entity(&self) -> Option<EntityId> {
+        self.selected
+    }
+    pub fn tracking(&self) -> bool {
+        self.tracking
+    }
+
+    pub fn toggle_braille(&mut self) {
+        self.braille = !self.braille;
+    }
+    pub fn toggle_high_contrast(&mut self) {
+        self.high_contrast = !self.high_contrast;
+    }
+    pub fn toggle_fullscreen_habitat(&mut self) {
+        self.fullscreen = !self.fullscreen;
+    }
+    pub fn toggle_minimap(&mut self) {
+        self.minimap = !self.minimap;
+    }
+    pub fn toggle_inspector(&mut self) {
+        self.inspector = !self.inspector;
+    }
+    pub fn show_inspector(&mut self) {
+        self.inspector = true;
+    }
+
+    pub fn cycle_palette(&mut self) {
+        self.palette = match self.palette {
+            ObserverPalette::Classic => ObserverPalette::Ember,
+            ObserverPalette::Ember => ObserverPalette::Ocean,
+            ObserverPalette::Ocean => ObserverPalette::Mono,
+            ObserverPalette::Mono => ObserverPalette::Classic,
+        };
+    }
+
+    pub fn select_entity(&mut self, selected: Option<EntityId>) {
+        self.selected = selected;
+        if selected.is_none() {
+            self.tracking = false;
+        }
+    }
+
+    pub fn toggle_tracking(&mut self) {
+        self.tracking = !self.tracking && self.selected.is_some();
+        if self.tracking && self.zoom < 1.8 {
+            self.zoom = 1.8;
+            self.clamp_camera();
+        }
+    }
+
+    pub fn follow_entity_at(&mut self, x: f32, y: f32) {
+        if self.tracking && x.is_finite() && y.is_finite() {
+            self.x = x;
+            self.y = y;
+            self.clamp_camera();
         }
     }
 
@@ -55,26 +169,31 @@ impl ObserverState {
     }
 
     pub fn pan_left(&mut self) {
+        self.tracking = false;
         self.x -= self.camera_pan_step();
         self.clamp_camera();
     }
 
     pub fn pan_right(&mut self) {
+        self.tracking = false;
         self.x += self.camera_pan_step();
         self.clamp_camera();
     }
 
     pub fn pan_up(&mut self) {
+        self.tracking = false;
         self.y -= self.camera_pan_step();
         self.clamp_camera();
     }
 
     pub fn pan_down(&mut self) {
+        self.tracking = false;
         self.y += self.camera_pan_step();
         self.clamp_camera();
     }
 
     pub fn reset_camera(&mut self) {
+        self.tracking = false;
         self.x = 0.0;
         self.y = 0.0;
         self.zoom = 1.0;

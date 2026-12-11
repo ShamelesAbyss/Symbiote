@@ -15,6 +15,7 @@ mod lineage;
 mod memory;
 mod morphology;
 mod named_archives;
+mod observatory_metrics;
 mod observer;
 mod pacing;
 mod particle;
@@ -32,7 +33,7 @@ mod velocity_profile;
 
 use anyhow::Result;
 use app::App;
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, MouseEventKind};
+use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers, MouseEventKind};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
     io,
@@ -66,6 +67,7 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
         archive_cli::Launch::Seed(seed) => App::seeded_session(seed),
         archive_cli::Launch::Named(app) => *app,
     };
+    app.sample_observatory();
     let mut pace = pacing::Pacer::new(Instant::now());
 
     loop {
@@ -102,6 +104,54 @@ fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
                         }
                         KeyCode::Char('G') if key.kind == KeyEventKind::Press => {
                             app.cycle_gaia_scenario();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('b') if key.kind == KeyEventKind::Press => {
+                            app.observer.toggle_braille();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('p') if key.kind == KeyEventKind::Press => {
+                            app.observer.cycle_palette();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('h') if key.kind == KeyEventKind::Press => {
+                            app.observer.toggle_high_contrast();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('f') if key.kind == KeyEventKind::Press => {
+                            app.observer.toggle_fullscreen_habitat();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('v') if key.kind == KeyEventKind::Press => {
+                            app.observer.toggle_minimap();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('i') if key.kind == KeyEventKind::Press => {
+                            app.observer.toggle_inspector();
+                            pace.invalidate();
+                        }
+                        KeyCode::Tab => {
+                            app.cycle_observed_entity(key.modifiers.contains(KeyModifiers::SHIFT));
+                            pace.invalidate();
+                        }
+                        KeyCode::BackTab => {
+                            app.cycle_observed_entity(true);
+                            pace.invalidate();
+                        }
+                        KeyCode::Enter if key.kind == KeyEventKind::Press => {
+                            app.toggle_entity_tracking();
+                            pace.invalidate();
+                        }
+                        KeyCode::Esc => {
+                            app.observer.select_entity(None);
+                            pace.invalidate();
+                        }
+                        KeyCode::Char(']') => {
+                            app.observer.zoom_in();
+                            pace.invalidate();
+                        }
+                        KeyCode::Char('[') => {
+                            app.observer.zoom_out();
                             pace.invalidate();
                         }
                         KeyCode::Char('r') => app.reset_particles(),
