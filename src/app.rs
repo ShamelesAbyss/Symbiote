@@ -13,6 +13,7 @@ use crate::{
     lineage::{EntityId, LineageLedger},
     memory::MemoryBank,
     morphology::{BudCandidate, CathedralInput, Morphology, MorphologyInput, MorphologyRole},
+    multiverse::{ExperimentSpec, NativeMetrics},
     particle::{Genome, Particle, RareTrait, Tribe},
     pattern::{PatternKind, PatternMotion, PatternSignature},
     sim::{
@@ -531,6 +532,13 @@ impl EcosystemState {
     }
 }
 
+#[derive(Default)]
+struct ExperimentCensus {
+    born: u64,
+    died: u64,
+    extinction_events: usize,
+}
+
 pub struct App {
     pub particles: Vec<Particle>,
     pub rules: RuleMatrix,
@@ -553,6 +561,7 @@ pub struct App {
     pub generation: u64,
     pub observer: ObserverState,
     observatory_history: ObservatoryHistory,
+    experiment_census: Option<ExperimentCensus>,
     pub energy: f32,
     pub cohesion: f32,
     pub chaos: f32,
@@ -697,13 +706,31 @@ impl App {
     }
 
     fn seeded(seed: u64, memory: MemoryBank, save_protection: Option<String>) -> Self {
+        Self::seeded_habitat(
+            seed,
+            memory,
+            save_protection,
+            PARTICLE_COUNT,
+            (64, 36),
+            false,
+        )
+    }
+
+    fn seeded_habitat(
+        seed: u64,
+        memory: MemoryBank,
+        save_protection: Option<String>,
+        population: usize,
+        substrate_shape: (usize, usize),
+        track_experiment: bool,
+    ) -> Self {
         let mut app = Self {
             particles: Vec::new(),
             rules: build_rule_matrix(seed),
             clusters: ClusterTracker::new(),
             species_bank: SpeciesBank::new(),
             ecology: Ecology::new(seed),
-            substrate: CellularAutomata::new(seed ^ 0xC011, 64, 36),
+            substrate: CellularAutomata::new(seed ^ 0xC011, substrate_shape.0, substrate_shape.1),
             smarticle_field: SmarticleField::from_seed(seed ^ 0x5A17_C1E5),
             pattern_field: PatternField::new(96, 48, FieldConfig::default()),
             axiom_lattice: AxiomLattice::new(seed ^ 0xA011_0C1C, 96, 48),
@@ -719,6 +746,7 @@ impl App {
             generation: 0,
             observer: ObserverState::new(120),
             observatory_history: ObservatoryHistory::default(),
+            experiment_census: track_experiment.then(ExperimentCensus::default),
             energy: 0.0,
             cohesion: 0.0,
             chaos: 0.0,
@@ -733,7 +761,7 @@ impl App {
             save_protection,
         };
 
-        app.reseed_particles();
+        app.reseed_habitat(population, substrate_shape);
         app.push_event("bottom-seeded trunk roots online");
         app.push_event("organic upward root growth online");
         app.push_event("regenerative substrate online");
@@ -743,6 +771,71 @@ impl App {
         app.push_event("early dispersal warmup online");
 
         app
+    }
+
+    pub(crate) fn multiverse_world(spec: &ExperimentSpec) -> anyhow::Result<Self> {
+        spec.validate()?;
+        let mut world = Self::seeded_habitat(
+            spec.seed,
+            MemoryBank::new(spec.seed),
+            Some("Read-only Multiverse experiment".to_owned()),
+            spec.population,
+            (spec.width, spec.height),
+            true,
+        );
+        world.set_morphology_enabled(spec.morphology);
+        world.set_symbiosis_enabled(spec.symbiosis);
+        world.set_cathedral_enabled(spec.cathedral);
+        world.gaia = spec
+            .scenario
+            .map(|scenario| GaiaState::new(spec.seed, scenario));
+        anyhow::ensure!(
+            (world.substrate.width, world.substrate.height) == (spec.width, spec.height),
+            "experiment substrate dimensions were not honored"
+        );
+        Ok(world)
+    }
+
+    pub(crate) fn multiverse_snapshot_bytes(&self) -> anyhow::Result<Vec<u8>> {
+        let bytes = crate::chronicle_schema::encode(&self.snapshot())?;
+        anyhow::ensure!(
+            bytes.len() as u64 <= crate::archive_store::MAX_SAVE_BYTES,
+            "experiment archive exceeds the 32 MiB limit"
+        );
+        Self::verify_archive(&bytes)?;
+        Ok(bytes)
+    }
+
+    pub(crate) fn multiverse_metrics(&self) -> NativeMetrics {
+        let census = self.experiment_census.as_ref();
+        let graph = self
+            .morphology
+            .as_ref()
+            .filter(|m| m.enabled)
+            .map(|m| m.graph.stats())
+            .unwrap_or_default();
+        let cathedral = self.cathedral.as_ref().filter(|_| self.cathedral_running());
+        NativeMetrics {
+            lineages_born: census.map_or(0, |c| c.born),
+            lineages_died: census.map_or(0, |c| c.died),
+            extinction_events: census.map_or(0, |c| c.extinction_events),
+            dropped_census_events: self.colony_history.dropped_events(),
+            bodies: graph.bodies,
+            morphology_bonds: graph.bonds,
+            differentiated_cells: graph.differentiated,
+            largest_body: graph.largest_body,
+            membrane_cycles: graph.membrane_cycles,
+            body_segments: graph.segments,
+            tracked_body_lineages: cathedral.map_or(0, |c| c.ledger.bodies().len()),
+            body_ancestry_events: cathedral.map_or(0, |c| c.ledger.events().len()),
+            dropped_body_ancestry_events: cathedral.map_or(0, |c| c.ledger.dropped_events()),
+        }
+    }
+
+    fn note_experiment_birth(&mut self) {
+        if let Some(census) = &mut self.experiment_census {
+            census.born = census.born.saturating_add(1);
+        }
     }
 
     pub(crate) fn benchmark_world(seed: u64, count: usize) -> Self {
@@ -1116,6 +1209,7 @@ impl App {
         child.energy = bud.offspring_energy;
         morph.graph = trial_graph;
         self.lineage = trial_lineage;
+        self.note_experiment_birth();
         self.particles[index].energy = remaining;
         self.particles.push(child);
         self.species_bank.record_birth(parent.species_id);
@@ -1942,8 +2036,13 @@ impl App {
             }
         }
         for id in removed_ids {
-            if let Err(error) = self.lineage.death(self.age, id) {
-                self.protect_lineage(error);
+            match self.lineage.death(self.age, id) {
+                Ok(()) => {
+                    if let Some(census) = &mut self.experiment_census {
+                        census.died = census.died.saturating_add(1);
+                    }
+                }
+                Err(error) => self.protect_lineage(error),
             }
         }
 
@@ -2214,6 +2313,13 @@ impl App {
     }
 
     fn reseed_particle_count(&mut self, count: usize) {
+        self.reseed_habitat(count, (64, 36));
+    }
+
+    fn reseed_habitat(&mut self, count: usize, shape: (usize, usize)) {
+        if let Some(census) = &mut self.experiment_census {
+            *census = ExperimentCensus::default();
+        }
         // A reseed starts a distinct simulation history, not a mass ecological death.
         self.lineage = LineageLedger::default();
         self.colony_history = ColonyHistory::default();
@@ -2236,7 +2342,7 @@ impl App {
         self.clusters = ClusterTracker::new();
         self.species_bank = SpeciesBank::new();
         self.ecology = Ecology::new(self.seed ^ self.age);
-        self.substrate = CellularAutomata::new(self.seed ^ self.age ^ 0xC011, 64, 36);
+        self.substrate = CellularAutomata::new(self.seed ^ self.age ^ 0xC011, shape.0, shape.1);
         self.smarticle_field = SmarticleField::from_seed(self.seed ^ self.age ^ 0x5A17_C1E5);
         self.pattern_field = PatternField::new(96, 48, FieldConfig::default());
         self.axiom_lattice = AxiomLattice::new(self.seed ^ self.age ^ 0xA011_0C1C, 96, 48);
@@ -2322,6 +2428,9 @@ impl App {
             });
         }
 
+        if let Some(census) = &mut self.experiment_census {
+            census.extinction_events = census.extinction_events.saturating_add(1);
+        }
         self.memory.total_deaths = self.memory.total_deaths.saturating_add(1);
         self.push_event("extinction failsafe: genesis remnant reseeded");
     }
@@ -2653,7 +2762,10 @@ impl App {
             (None, Some(_)) => self.lineage.adopt(tick),
         };
         match result {
-            Ok(id) => Some(id),
+            Ok(id) => {
+                self.note_experiment_birth();
+                Some(id)
+            }
             Err(error) => {
                 self.protect_lineage(error);
                 None
@@ -2703,6 +2815,7 @@ impl App {
             generation: state.generation,
             observer: ObserverState::new(state.tick_ms),
             observatory_history: ObservatoryHistory::default(),
+            experiment_census: None,
             energy: 0.0,
             cohesion: 0.0,
             chaos: 0.0,
@@ -3680,6 +3793,111 @@ mod chronicle_tests {
         assert_eq!(world.observer.selected_entity(), None);
         assert!(!world.observer.tracking());
         assert!(world.observatory_export(Some(first.get())).is_err());
+    }
+
+    #[test]
+    fn multiverse_world_respects_shape_seed_preset_and_read_only_roundtrip() {
+        let spec = ExperimentSpec {
+            seed: 1783,
+            steps: 25,
+            sample_every: 5,
+            population: 12,
+            width: 49,
+            height: 27,
+            scenario: Some(GaiaScenario::Estuary),
+            morphology: true,
+            symbiosis: true,
+            cathedral: true,
+        };
+        let mut a = App::multiverse_world(&spec).unwrap();
+        let mut b = App::multiverse_world(&spec).unwrap();
+        assert_eq!((a.substrate.width, a.substrate.height), (49, 27));
+        assert_eq!(a.substrate.cells.len(), 49 * 27);
+        assert_eq!(a.particles.len(), 12);
+        let native_shape = ExperimentSpec {
+            width: 64,
+            height: 36,
+            ..spec
+        };
+        let native = App::multiverse_world(&native_shape).unwrap();
+        let geometry = |world: &App| {
+            world
+                .particles
+                .iter()
+                .map(|p| (p.x, p.y))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            geometry(&a),
+            geometry(&native),
+            "grid dimensions do not re-scale habitat"
+        );
+        let invalid = ExperimentSpec { width: 23, ..spec };
+        assert!(App::multiverse_world(&invalid).is_err());
+
+        assert_eq!(a.multiverse_metrics().lineages_born, 12);
+        assert!(a.save_protection.is_some() && a.cathedral_running());
+        assert_eq!(a.gaia_scenario(), Some(GaiaScenario::Estuary));
+        for _ in 0..25 {
+            a.step();
+            b.step();
+        }
+        let archive = a.multiverse_snapshot_bytes().unwrap();
+        assert_same_archive(&archive, &b.multiverse_snapshot_bytes().unwrap());
+        assert_eq!(a.multiverse_metrics(), b.multiverse_metrics());
+        let mut restored = App::open_archive_bytes(&archive).unwrap();
+        assert!(restored.save_protection.is_some());
+        assert_eq!(
+            (restored.substrate.width, restored.substrate.height),
+            (49, 27)
+        );
+        assert_eq!(restored.particles.len(), 12);
+        assert_eq!(restored.gaia_scenario(), Some(GaiaScenario::Estuary));
+        for _ in 0..8 {
+            a.step();
+            restored.step();
+        }
+        assert_same_archive(
+            &a.multiverse_snapshot_bytes().unwrap(),
+            &restored.multiverse_snapshot_bytes().unwrap(),
+        );
+    }
+
+    #[test]
+    fn multiverse_counts_actual_remnant_reseed_not_final_population() {
+        let spec = ExperimentSpec {
+            seed: 18,
+            steps: 480,
+            sample_every: 16,
+            population: 6,
+            width: 24,
+            height: 12,
+            scenario: None,
+            morphology: false,
+            symbiosis: false,
+            cathedral: false,
+        };
+        let mut world = App::multiverse_world(&spec).unwrap();
+        assert_eq!(world.multiverse_metrics().extinction_events, 0);
+        world.age = 447;
+        for p in &mut world.particles {
+            p.health = 0.0;
+            p.energy = 0.0;
+        }
+        world.apply_selection_pressure(&mut StdRng::seed_from_u64(41));
+        assert!(world.particles.is_empty());
+        assert_eq!(world.multiverse_metrics().lineages_died, 6);
+        assert_eq!(world.multiverse_metrics().extinction_events, 0);
+        // At the next native reproduction census the actual fallback must re-seed.
+        world.step();
+        let census = world.multiverse_metrics();
+        assert_eq!(world.particles.len(), 128);
+        assert_eq!(census.extinction_events, 1);
+        assert_eq!(census.lineages_died, 6);
+        assert_eq!(census.lineages_born, 134);
+        world.reseed_extinction_remnant();
+        assert_eq!(world.multiverse_metrics(), census);
+        assert!(world.multiverse_snapshot_bytes().is_ok());
     }
 
     #[test]

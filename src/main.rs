@@ -14,6 +14,8 @@ mod life;
 mod lineage;
 mod memory;
 mod morphology;
+mod multiverse;
+mod multiverse_cli;
 mod named_archives;
 mod observatory_metrics;
 mod observer;
@@ -42,6 +44,11 @@ use std::{
 
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if let [command, rest @ ..] = args.as_slice() {
+        if command == "experiment" {
+            return multiverse_cli::dispatch(rest);
+        }
+    }
     let Some(launch) = archive_cli::dispatch(&args)? else {
         return Ok(());
     };
