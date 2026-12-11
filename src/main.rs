@@ -1,4 +1,5 @@
 mod app;
+mod archive_cli;
 mod archive_store;
 mod automata;
 mod chronicle_schema;
@@ -8,6 +9,7 @@ mod ecology;
 mod field;
 mod life;
 mod memory;
+mod named_archives;
 mod observer;
 mod particle;
 mod pattern;
@@ -29,10 +31,14 @@ use std::{
 };
 
 fn main() -> Result<()> {
+    let args: Vec<_> = std::env::args_os().skip(1).collect();
+    let Some(launch) = archive_cli::dispatch(&args)? else {
+        return Ok(());
+    };
     let _ = pattern::bootstrap_pattern_layer(0);
 
     let session = terminal_session::Session::enter()?;
-    let run = run_observatory();
+    let run = run_observatory(launch);
     let restored = session.finish();
     match (run, restored) {
         (Err(run), Err(restore)) => {
@@ -42,11 +48,15 @@ fn main() -> Result<()> {
     }
 }
 
-fn run_observatory() -> Result<()> {
+fn run_observatory(launch: archive_cli::Launch) -> Result<()> {
     let backend = CrosstermBackend::new(io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
-    let mut app = App::new();
+    let mut app = match launch {
+        archive_cli::Launch::Default => App::new(),
+        archive_cli::Launch::Seed(seed) => App::seeded_session(seed),
+        archive_cli::Launch::Named(app) => *app,
+    };
     let mut last_tick = Instant::now();
 
     loop {

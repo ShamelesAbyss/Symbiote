@@ -9,8 +9,8 @@ trap 'if [[ -n "${tmp:-}" ]]; then rm -rf -- "$tmp"; fi' EXIT
 cd -- "$tmp"
 export TERM=xterm-256color
 launch() {
-  (sleep 0.7; printf q) | timeout 15s script --quiet --return --flush \
-    --command 'stty rows 34 cols 118; exec "$SYMBIOTE_SMOKE_BIN"' "$1" >/dev/null
+  (sleep 0.7; printf q) | SYMBIOTE_SMOKE_ARCHIVE="${2:-}" timeout 15s script --quiet --return --flush \
+    --command 'stty rows 34 cols 118; if test -n "$SYMBIOTE_SMOKE_ARCHIVE"; then exec "$SYMBIOTE_SMOKE_BIN" archive open "$SYMBIOTE_SMOKE_ARCHIVE"; fi; exec "$SYMBIOTE_SMOKE_BIN"' "$1" >/dev/null
   grep -aqF $'\033[?1049h' "$1"
   grep -aqF $'\033[?1049l' "$1"
   grep -aqF $'\033[?1000l' "$1"
@@ -29,6 +29,19 @@ if grep -aqF 'save protected' resume.log; then
 fi
 generations=(memory/chronicle/ecosystem.json.gen-*.save)
 test "${#generations[@]}" -eq 2
+"$SYMBIOTE_SMOKE_BIN" archive save first-world
+"$SYMBIOTE_SMOKE_BIN" archive export first-world exported.json
+cp exported.json expected-export.json
+if "$SYMBIOTE_SMOKE_BIN" archive export first-world exported.json; then
+  echo "Archive exported over an existing file" >&2
+  exit 1
+fi
+cmp exported.json expected-export.json
+"$SYMBIOTE_SMOKE_BIN" archive import second-world exported.json
+"$SYMBIOTE_SMOKE_BIN" archive list | grep -qx second-world
+launch named.log second-world
+after_named=(memory/chronicle/ecosystem.json.gen-*.save)
+test "${after_named[*]}" = "${generations[*]}"
 printf '%s' '{intentionally corrupt test fixture' | tee "${generations[1]}" > expected-corrupt.json
 cp "${generations[0]}" expected-previous.json
 launch rejected.log

@@ -12,7 +12,7 @@ use std::{
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 const KEEP_GENERATIONS: usize = 2;
-const MAX_SAVE_BYTES: u64 = 32 * 1024 * 1024;
+pub(crate) const MAX_SAVE_BYTES: u64 = 32 * 1024 * 1024;
 
 pub(crate) struct Loaded<T> {
     pub value: T,
@@ -82,7 +82,7 @@ fn candidates(path: &Path, generations: &[(u128, PathBuf)]) -> Result<Vec<PathBu
     Ok(out)
 }
 
-fn read<T>(path: &Path, decode: &impl Fn(&[u8]) -> Result<T>) -> Result<T> {
+pub(crate) fn read<T>(path: &Path, decode: &impl Fn(&[u8]) -> Result<T>) -> Result<T> {
     // Do not follow a substitute symlink or block reading a pipe/device.
     let meta = fs::symlink_metadata(path)
         .with_context(|| format!("could not inspect {}", path.display()))?;
@@ -186,14 +186,14 @@ pub(crate) fn save(
 }
 
 #[cfg(unix)]
-fn sync_directory(dir: &Path) -> Result<()> {
+pub(crate) fn sync_directory(dir: &Path) -> Result<()> {
     fs::File::open(dir)?
         .sync_all()
         .context("save directory flush failed")
 }
 
 #[cfg(not(unix))]
-fn sync_directory(_dir: &Path) -> Result<()> {
+pub(crate) fn sync_directory(_dir: &Path) -> Result<()> {
     Ok(())
 }
 

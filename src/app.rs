@@ -260,6 +260,37 @@ impl App {
         app
     }
 
+    pub fn seeded_session(seed: u64) -> Self {
+        Self::seeded(
+            seed,
+            MemoryBank::new(seed),
+            Some("Read-only seeded session".to_string()),
+        )
+    }
+
+    pub fn current_archive_bytes() -> anyhow::Result<Vec<u8>> {
+        let app = Self::load_ecosystem()?
+            .ok_or_else(|| anyhow::anyhow!("No current ecosystem has been saved"))?;
+        anyhow::ensure!(
+            app.save_protection.is_none(),
+            "Current ecosystem is in recovery; its files were not changed"
+        );
+        let bytes = crate::chronicle_schema::encode(&app.snapshot())?;
+        Self::verify_archive(&bytes)?;
+        Ok(bytes)
+    }
+
+    pub fn verify_archive(bytes: &[u8]) -> anyhow::Result<()> {
+        Self::decode_chronicle(bytes).map(|_| ())
+    }
+
+    pub fn open_archive_bytes(bytes: &[u8]) -> anyhow::Result<Self> {
+        Ok(Self::restore(
+            Self::decode_chronicle(bytes)?,
+            Some("Read-only named archive".to_string()),
+        ))
+    }
+
     fn seeded(seed: u64, memory: MemoryBank, save_protection: Option<String>) -> Self {
         let mut app = Self {
             particles: Vec::new(),
