@@ -7,6 +7,7 @@ use crate::{
     density::DensitySnapshot,
     ecology::Ecology,
     field::{FieldConfig, PatternField},
+    gaia::{Gaia, GaiaSample, GaiaScenario, GaiaStage},
     life::AxiomLattice,
     lineage::{EntityId, LineageLedger},
     memory::MemoryBank,
@@ -274,6 +275,122 @@ fn deserialize_cathedral<'de, D: serde::Deserializer<'de>>(
     CathedralState::deserialize(deserializer).map(Some)
 }
 
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GaiaTurn {
+    world_tick: u64,
+    field_tick: u64,
+    affected: usize,
+    hazard_exposed: usize,
+    stressed: usize,
+    applied_current: f64,
+    upkeep_energy_spent: f64,
+}
+
+impl GaiaTurn {
+    fn validate(&self, world_tick: u64, stage: GaiaStage) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.world_tick > 0
+                && self.world_tick <= world_tick
+                && self.field_tick == stage.tick
+                && self.field_tick > 0
+                && self.field_tick <= self.world_tick
+                && self.affected <= MAX_PARTICLES
+                && self.hazard_exposed <= self.affected
+                && self.stressed <= self.affected,
+            "Gaia ledger counters do not match the field"
+        );
+        anyhow::ensure!(
+            (0.0..=f64::from(self.affected as u32) * 0.003).contains(&self.applied_current)
+                && (0.0..=f64::from(self.affected as u32) * 0.101)
+                    .contains(&self.upkeep_energy_spent),
+            "Gaia ledger contains invalid pressure accounting"
+        );
+        Ok(())
+    }
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GaiaSlot {
+    field: Gaia,
+    last: Option<GaiaTurn>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GaiaState {
+    enabled: bool,
+    scenario: GaiaScenario,
+    slots: [Option<GaiaSlot>; 3],
+}
+
+fn gaia_index(scenario: GaiaScenario) -> usize {
+    match scenario {
+        GaiaScenario::Temperate => 0,
+        GaiaScenario::Arid => 1,
+        GaiaScenario::Estuary => 2,
+    }
+}
+
+impl GaiaState {
+    fn new(seed: u64, scenario: GaiaScenario) -> Self {
+        let mut state = Self {
+            enabled: true,
+            scenario,
+            slots: [None, None, None],
+        };
+        state.select(seed, scenario);
+        state
+    }
+
+    fn select(&mut self, seed: u64, scenario: GaiaScenario) {
+        self.scenario = scenario;
+        self.slots[gaia_index(scenario)].get_or_insert_with(|| GaiaSlot {
+            field: Gaia::new(seed, scenario),
+            last: None,
+        });
+    }
+
+    fn slot(&self) -> Option<&GaiaSlot> {
+        self.slots[gaia_index(self.scenario)].as_ref()
+    }
+
+    fn validate(&self, world_tick: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(self.slot().is_some(), "missing selected Gaia field");
+        for (index, slot) in self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((i, s.as_ref()?)))
+        {
+            slot.field
+                .validate_snapshot()
+                .map_err(|error| anyhow::anyhow!("invalid Gaia field: {error}"))?;
+            let stage = slot.field.stage();
+            anyhow::ensure!(
+                gaia_index(stage.scenario) == index,
+                "Gaia field stored in wrong scenario slot"
+            );
+            if let Some(last) = slot.last {
+                last.validate(world_tick, stage)?;
+            } else {
+                anyhow::ensure!(
+                    stage.tick == 0,
+                    "Gaia field advanced without a pressure ledger"
+                );
+            }
+        }
+        Ok(())
+    }
+}
+
+fn deserialize_gaia<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<GaiaState>, D::Error> {
+    GaiaState::deserialize(deserializer).map(Some)
+}
+
 #[derive(Serialize, Deserialize)]
 struct EcosystemState {
     particles: Vec<Particle>,
@@ -317,9 +434,18 @@ struct EcosystemState {
         deserialize_with = "deserialize_cathedral"
     )]
     cathedral: Option<CathedralState>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_gaia"
+    )]
+    gaia: Option<GaiaState>,
 }
 
 impl crate::chronicle_schema::ArchiveState for EcosystemState {
+    fn has_gaia(&self) -> bool {
+        self.gaia.is_some()
+    }
     fn has_morphology(&self) -> bool {
         self.morphology.is_some()
     }
@@ -420,6 +546,7 @@ pub struct App {
     morphology: Option<MorphologyState>,
     symbiosis: Option<SymbiosisState>,
     cathedral: Option<CathedralState>,
+    gaia: Option<GaiaState>,
     pub seed: u64,
     pub age: u64,
     pub generation: u64,
@@ -501,6 +628,20 @@ impl App {
         }
 
         #[derive(Serialize)]
+        struct GaiaSlotReport {
+            stage: GaiaStage,
+            latest_turn: Option<GaiaTurn>,
+        }
+
+        #[derive(Serialize)]
+        struct GaiaReport {
+            enabled: bool,
+            scenario: GaiaScenario,
+            scope: &'static str,
+            scenarios: Vec<GaiaSlotReport>,
+        }
+
+        #[derive(Serialize)]
         struct Report<'a> {
             seed: u64,
             tick: u64,
@@ -513,6 +654,8 @@ impl App {
             symbiosis: Option<SymbiosisReport<'a>>,
             #[serde(skip_serializing_if = "Option::is_none")]
             cathedral: Option<&'a CathedralState>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            gaia: Option<GaiaReport>,
         }
         let report = Report {
             seed: self.seed,
@@ -523,6 +666,13 @@ impl App {
             retained_colony_events: self.colony_history.events(),
             dropped_colony_events: self.colony_history.dropped_events(),
             cathedral: self.cathedral.as_ref(),
+            gaia: self.gaia.as_ref().map(|g| GaiaReport {
+                enabled: g.enabled, scenario: g.scenario,
+                scope: "optional local wind and energy upkeep only; habitat indices are not energy",
+                scenarios: g.slots.iter().flatten().map(|slot| GaiaSlotReport {
+                    stage: slot.field.stage(), latest_turn: slot.last,
+                }).collect(),
+            }),
             symbiosis: self.symbiosis.as_ref().map(|s| SymbiosisReport {
                 enabled: s.enabled,
                 scope: "latest modeled post-physics turn; not whole-world conservation; signal units separate",
@@ -561,6 +711,7 @@ impl App {
             morphology: None,
             symbiosis: None,
             cathedral: None,
+            gaia: None,
             seed,
             age: 0,
             generation: 0,
@@ -975,6 +1126,93 @@ impl App {
         })
     }
 
+    pub fn gaia_enabled(&self) -> bool {
+        self.gaia.as_ref().is_some_and(|g| g.enabled)
+    }
+
+    pub fn set_gaia_enabled(&mut self, enabled: bool) {
+        if let Some(g) = &mut self.gaia {
+            g.enabled = enabled;
+        } else if enabled {
+            self.gaia = Some(GaiaState::new(self.seed, GaiaScenario::Temperate));
+        }
+    }
+
+    pub fn cycle_gaia_scenario(&mut self) {
+        let Some(g) = &mut self.gaia else {
+            self.push_event("Gaia scenario selection needs an active field; press g first");
+            return;
+        };
+        let next = match g.scenario {
+            GaiaScenario::Temperate => GaiaScenario::Arid,
+            GaiaScenario::Arid => GaiaScenario::Estuary,
+            GaiaScenario::Estuary => GaiaScenario::Temperate,
+        };
+        g.select(self.seed, next);
+        self.push_event(&format!(
+            "Gaia climate selected: {next:?}; other climate fields retained"
+        ));
+    }
+
+    pub fn gaia_scenario(&self) -> Option<GaiaScenario> {
+        self.gaia.as_ref().filter(|g| g.enabled).map(|g| g.scenario)
+    }
+
+    pub fn gaia_stage(&self) -> Option<GaiaStage> {
+        self.gaia_scenario()?;
+        Some(self.gaia.as_ref()?.slot()?.field.stage())
+    }
+
+    pub fn gaia_sample(&self, x: f32, y: f32) -> Option<GaiaSample> {
+        self.gaia_scenario()?;
+        self.gaia.as_ref()?.slot()?.field.sample(x, y)
+    }
+
+    fn step_gaia(&mut self) {
+        let Some(g) = self.gaia.as_mut().filter(|g| g.enabled) else {
+            return;
+        };
+        let Some(slot) = g.slots[gaia_index(g.scenario)].as_mut() else {
+            return;
+        };
+        let stage = slot.field.advance();
+        let mut ledger = GaiaTurn {
+            world_tick: self.age + 1,
+            field_tick: stage.tick,
+            affected: 0,
+            hazard_exposed: 0,
+            stressed: 0,
+            applied_current: 0.0,
+            upkeep_energy_spent: 0.0,
+        };
+        for p in &mut self.particles {
+            let Some(s) = slot.field.sample(p.x, p.y) else {
+                continue;
+            };
+            ledger.affected += 1;
+            ledger.hazard_exposed += usize::from(s.hazard >= 0.12);
+            let vx = p.vx;
+            let vy = p.vy;
+            p.vx += s.current_x * 0.095;
+            p.vy += s.current_y * 0.095;
+            ledger.applied_current += f64::from((p.vx - vx).hypot(p.vy - vy));
+
+            // Soil fertility here reduces local maintenance pressure; it is not a new energy source.
+            let thermal = (s.temperature - 0.5).abs() * 0.024;
+            let dryness = (0.42 - s.moisture).max(0.0) * 0.034;
+            let pressure =
+                (thermal + dryness) * (1.0 - s.nutrient * 0.60) + s.hazard * 0.041 + s.scar * 0.009;
+            if p.energy > 0.0 {
+                let before = p.energy;
+                p.energy = (p.energy - pressure).max(0.0);
+                let paid = f64::from(before) - f64::from(p.energy);
+                ledger.stressed += usize::from(paid > 0.02);
+                ledger.upkeep_energy_spent += paid;
+            }
+        }
+        slot.last = Some(ledger);
+    }
+
     pub fn step(&mut self) {
         self.step_inner(None, false);
     }
@@ -1070,6 +1308,7 @@ impl App {
         }
         self.step_morphology();
         self.step_symbiosis();
+        self.step_gaia();
 
         if self.age < DISPERSAL_WARMUP_TICKS {
             self.apply_early_dispersal();
@@ -1888,6 +2127,9 @@ impl App {
         });
         self.symbiosis = self.symbiosis_enabled().then(SymbiosisState::new);
         self.cathedral = self.cathedral_running().then(CathedralState::new);
+        self.gaia = self
+            .gaia_scenario()
+            .map(|scenario| GaiaState::new(self.seed, scenario));
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age);
 
         self.particles.clear();
@@ -2099,7 +2341,10 @@ impl App {
         };
         state.validate()?;
         anyhow::ensure!(
-            state.morphology.is_none() && state.symbiosis.is_none() && state.cathedral.is_none(),
+            state.morphology.is_none()
+                && state.symbiosis.is_none()
+                && state.cathedral.is_none()
+                && state.gaia.is_none(),
             "unexpected experimental layer in legacy archive"
         );
         Self::validate_lineage(&state)?;
@@ -2154,6 +2399,9 @@ impl App {
         }
         if let Some(cathedral) = &state.cathedral {
             Self::validate_cathedral(&state, cathedral)?;
+        }
+        if let Some(gaia) = &state.gaia {
+            gaia.validate(state.age)?;
         }
         if let Some(history) = &state.colony_history {
             history.validate_snapshot()?;
@@ -2348,6 +2596,7 @@ impl App {
             morphology: state.morphology,
             symbiosis: state.symbiosis,
             cathedral: state.cathedral,
+            gaia: state.gaia,
             seed: state.seed,
             age: state.age,
             generation: state.generation,
@@ -2396,6 +2645,7 @@ impl App {
             morphology: self.morphology.clone(),
             symbiosis: self.symbiosis.clone(),
             cathedral: self.cathedral.clone(),
+            gaia: self.gaia.clone(),
         }
     }
 
@@ -3207,6 +3457,94 @@ mod chronicle_tests {
     }
 
     #[test]
+    fn gaia_local_pressure_ledger_and_v6_replay() {
+        let mut climate = App::benchmark_world(825, 20);
+        let v2 = crate::chronicle_schema::encode(&climate.snapshot()).unwrap();
+        let mut control = App::open_archive_bytes(&v2).unwrap();
+        control.set_gaia_enabled(false);
+        assert_same_archive(
+            &v2,
+            &crate::chronicle_schema::encode(&control.snapshot()).unwrap(),
+        );
+
+        climate.set_gaia_enabled(true);
+        climate.step();
+        control.step();
+        let slot = climate.gaia.as_ref().unwrap().slot().unwrap();
+        let ledger = slot.last.unwrap();
+        ledger.validate(climate.age, slot.field.stage()).unwrap();
+        assert!(ledger.affected > 0 && ledger.upkeep_energy_spent > 0.0);
+        let measured: f64 = climate
+            .particles
+            .iter()
+            .zip(&control.particles)
+            .map(|(a, b)| f64::from(b.energy) - f64::from(a.energy))
+            .sum();
+        assert!((measured - ledger.upkeep_energy_spent).abs() < 1e-8);
+        assert!(climate
+            .particles
+            .iter()
+            .zip(&control.particles)
+            .any(|(a, b)| (a.vx, a.vy) != (b.vx, b.vy)));
+
+        climate.set_morphology_enabled(true);
+        climate.set_cathedral_enabled(true);
+        climate.set_symbiosis_enabled(true);
+        let archive = crate::chronicle_schema::encode(&climate.snapshot()).unwrap();
+        let mut expanded: serde_json::Value = serde_json::from_slice(&archive).unwrap();
+        assert_eq!(expanded["version"], 6);
+        for older in [2, 3, 4, 5] {
+            expanded["version"] = older.into();
+            assert!(App::verify_archive(&serde_json::to_vec(&expanded).unwrap()).is_err());
+        }
+        expanded["version"] = 6.into();
+        expanded["state"]["gaia"]["slots"][0]["last"]["upkeep_energy_spent"] = 1e30.into();
+        assert!(App::verify_archive(&serde_json::to_vec(&expanded).unwrap()).is_err());
+
+        let mut restored = App::open_archive_bytes(&archive).unwrap();
+        assert_same_archive(
+            &archive,
+            &crate::chronicle_schema::encode(&restored.snapshot()).unwrap(),
+        );
+        for _ in 0..13 {
+            climate.step();
+            restored.step();
+        }
+        assert_same_archive(
+            &crate::chronicle_schema::encode(&climate.snapshot()).unwrap(),
+            &crate::chronicle_schema::encode(&restored.snapshot()).unwrap(),
+        );
+    }
+
+    #[test]
+    fn gaia_switch_preserves_organisms_and_independent_climate_slots() {
+        let mut world = App::benchmark_world(1759, 12);
+        world.set_gaia_enabled(true);
+        world.step();
+        let pond_before = serde_json::to_vec(&world.particles).unwrap();
+        let cached_temperate = world.gaia_stage().unwrap();
+        world.cycle_gaia_scenario();
+        assert_eq!(world.gaia_scenario(), Some(GaiaScenario::Arid));
+        assert_eq!(world.gaia_stage().unwrap().tick, 0);
+        assert_eq!(serde_json::to_vec(&world.particles).unwrap(), pond_before);
+        world.step();
+        let arid = world.gaia_stage().unwrap();
+        assert_eq!(arid.tick, 1);
+        world.set_gaia_enabled(false);
+        world.step();
+        assert_eq!(world.gaia_stage(), None);
+        let paused = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let mut restored = App::open_archive_bytes(&paused).unwrap();
+        assert!(!restored.gaia_enabled());
+        restored.set_gaia_enabled(true);
+        assert_eq!(restored.gaia_stage(), Some(arid));
+        restored.cycle_gaia_scenario();
+        assert_eq!(restored.gaia_scenario(), Some(GaiaScenario::Estuary));
+        restored.cycle_gaia_scenario();
+        assert_eq!(restored.gaia_stage(), Some(cached_temperate));
+    }
+
+    #[test]
     fn actual_reproduction_and_selection_update_the_saved_roster() {
         use crate::lineage::LineageEventKind;
         let mut world = deterministic_fixture(433);
@@ -3385,6 +3723,54 @@ mod cathedral_runtime_tests {
         let mut restored = App::open_archive_bytes(&snapshot).unwrap();
         assert!(restored.cathedral_running());
         for _ in 0..24 {
+            world.step();
+            restored.step();
+        }
+        assert_eq!(
+            world.benchmark_fingerprint().unwrap(),
+            restored.benchmark_fingerprint().unwrap()
+        );
+    }
+}
+
+#[cfg(test)]
+mod gaia_runtime_tests {
+    use super::*;
+    use crate::gaia::{GaiaScenario, GaiaSeason};
+
+    #[test]
+    fn gaia_rotates_real_seasons_and_keeps_dormant_presets_intact() {
+        let mut world = App::benchmark_world(7781, 112);
+        world.set_gaia_enabled(true);
+        assert_eq!(world.gaia_scenario(), Some(GaiaScenario::Temperate));
+        let mut seasons_seen = [false; 4];
+        for _ in 0..780 {
+            world.step();
+            let stage = world.gaia_stage().unwrap();
+            let index = match stage.season {
+                GaiaSeason::Spring => 0,
+                GaiaSeason::Summer => 1,
+                GaiaSeason::Autumn => 2,
+                GaiaSeason::Winter => 3,
+            };
+            seasons_seen[index] = true;
+        }
+        assert!(seasons_seen.iter().all(|seen| *seen));
+        let temperate = world.gaia_stage().unwrap();
+        let previous_climate = world.gaia_sample(0.3, -0.5).unwrap();
+        world.cycle_gaia_scenario();
+        assert_eq!(world.gaia_scenario(), Some(GaiaScenario::Arid));
+        for _ in 0..32 {
+            world.step();
+        }
+        world.cycle_gaia_scenario();
+        assert_eq!(world.gaia_scenario(), Some(GaiaScenario::Estuary));
+        world.cycle_gaia_scenario();
+        assert_eq!(world.gaia_stage(), Some(temperate));
+        assert_eq!(world.gaia_sample(0.3, -0.5), Some(previous_climate));
+        let snapshot = crate::chronicle_schema::encode(&world.snapshot()).unwrap();
+        let mut restored = App::open_archive_bytes(&snapshot).unwrap();
+        for _ in 0..16 {
             world.step();
             restored.step();
         }

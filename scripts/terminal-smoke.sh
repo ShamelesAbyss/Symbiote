@@ -125,3 +125,28 @@ grep -q '"version":5' cathedral.json
 "$SYMBIOTE_SMOKE_BIN" archive history cathedral-world > cathedral-history.json
 grep -q '"cathedral"' cathedral-history.json
 echo "Cathedral opt-in, save, reopen, and archive report passed."
+
+# Persist a nondefault habitat preset using the ordinary terminal controls.
+mkdir ../gaia-world
+cd ../gaia-world
+(
+  sleep 1
+  printf gG
+  sleep 1
+  printf q
+) | timeout 15s script --quiet --return --flush \
+  --command 'stty rows 34 cols 118; exec "$SYMBIOTE_SMOKE_BIN"' gaia-enabled.log >/dev/null
+grep -aqF $'\033[?1049l' gaia-enabled.log
+launch gaia-resume.log
+grep -aqF 'g ON' gaia-resume.log
+if grep -aqF 'save protected' gaia-resume.log; then
+  echo "An opt-in Gaia world failed to resume" >&2
+  exit 1
+fi
+"$SYMBIOTE_SMOKE_BIN" archive save gaia-world
+"$SYMBIOTE_SMOKE_BIN" archive export gaia-world gaia.json
+grep -q '"version":6' gaia.json
+"$SYMBIOTE_SMOKE_BIN" archive history gaia-world > gaia-history.json
+grep -q '"gaia"' gaia-history.json
+grep -qi '"arid"' gaia-history.json
+echo "Gaia opt-in, preset selection, save, reopen, and archive report passed."

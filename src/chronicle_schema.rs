@@ -7,9 +7,13 @@ const BASE_VERSION: u32 = 2;
 const MORPHOLOGY_VERSION: u32 = 3;
 const SYMBIOSIS_VERSION: u32 = 4;
 const CATHEDRAL_VERSION: u32 = 5;
+const GAIA_VERSION: u32 = 6;
 
 pub(crate) trait ArchiveState {
     fn has_morphology(&self) -> bool;
+    fn has_gaia(&self) -> bool {
+        false
+    }
     fn has_cathedral(&self) -> bool {
         false
     }
@@ -39,7 +43,9 @@ struct StateEnvelope<T> {
 pub(crate) fn encode<T: Serialize + ArchiveState>(state: &T) -> Result<Vec<u8>> {
     serde_json::to_vec(&EnvelopeRef {
         format: FORMAT,
-        version: if state.has_cathedral() {
+        version: if state.has_gaia() {
+            GAIA_VERSION
+        } else if state.has_cathedral() {
             CATHEDRAL_VERSION
         } else if state.has_symbiosis() {
             SYMBIOSIS_VERSION
@@ -60,13 +66,21 @@ pub(crate) fn decode<T: DeserializeOwned + ArchiveState>(bytes: &[u8]) -> Result
     ensure!(
         matches!(
             header.version,
-            BASE_VERSION | MORPHOLOGY_VERSION | SYMBIOSIS_VERSION | CATHEDRAL_VERSION
+            BASE_VERSION
+                | MORPHOLOGY_VERSION
+                | SYMBIOSIS_VERSION
+                | CATHEDRAL_VERSION
+                | GAIA_VERSION
         ),
         "unsupported Chronicle schema {}",
         header.version
     );
     let snapshot: StateEnvelope<T> =
         serde_json::from_slice(bytes).context("decode Chronicle state")?;
+    ensure!(
+        snapshot.state.has_gaia() == (header.version == GAIA_VERSION),
+        "Chronicle Gaia payload does not match its schema version"
+    );
     ensure!(
         match header.version {
             BASE_VERSION =>
@@ -79,6 +93,7 @@ pub(crate) fn decode<T: DeserializeOwned + ArchiveState>(bytes: &[u8]) -> Result
                     && !snapshot.state.has_cathedral(),
             SYMBIOSIS_VERSION => snapshot.state.has_symbiosis() && !snapshot.state.has_cathedral(),
             CATHEDRAL_VERSION => snapshot.state.has_cathedral() && snapshot.state.has_morphology(),
+            GAIA_VERSION => !snapshot.state.has_cathedral() || snapshot.state.has_morphology(),
             _ => false,
         },
         "Chronicle experimental payload does not match its schema version"
@@ -116,6 +131,7 @@ mod tests {
             );
         }
         for invalid in [
+            &br#"{"format":"symbiote-ecosystem","version":7,"state":{}}"#[..],
             &br#"{"format":"symbiote-ecosystem","version":6,"state":{}}"#[..],
             &br#"{"format":"symbiote-ecosystem","version":5,"state":{}}"#[..],
             &br#"{"format":"symbiote-ecosystem","version":4,"state":{}}"#[..],
