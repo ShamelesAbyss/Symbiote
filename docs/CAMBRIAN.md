@@ -1,6 +1,6 @@
 # Operation Cambrian Ascension | engineering ledger
 
-## I · Foundation (in progress)
+## I · Foundation (complete)
 
 Baseline reconciled 2026-12-11: `b4b937770f8a18091d2172aaba77fc37dd0ccb21` on `main`, package 0.21.0. Rust 1.100.1 x86-64 Linux: formatting and compilation passed; baseline had zero explicit tests. Strict Clippy exited 101 with inherited diagnostics. The new Linux/Windows workflow runs formatting, Clippy, locked tests and optimized compilation, and checks memorial byte parity and original branding.
 
@@ -29,4 +29,8 @@ Linux and Windows both stopped in Clippy before tests: it denied two identical a
 
 ### Foundation closure candidate
 
-The follow-up separates observer controls from World/App coordination, bounds persisted note tails, adds pre-/post-step numeric recovery tests, and runs a real Linux terminal smoke test in CI. See [the module and dependency audit](FOUNDATION.md). Keep the result marked in progress until the exact candidate passes Linux and Windows. Chronicle is next: versioned archives and transaction/replay evidence, not a rebrand or release.
+The follow-up separates observer controls from World/App coordination, bounds persisted note tails, adds pre-/post-step numeric recovery tests, and runs a real Linux terminal smoke test in CI. See [the module and dependency audit](FOUNDATION.md). The exact candidate passed push and PR CI on Windows and Linux: 16 tests, formatting, Clippy and optimized builds. Linux also passed the terminal integration. Merged as `9ac16bc2dbcf5dda5ba15dff2c0f50e356eea677`. Strict lint remains a release gate, not a claim for this checkpoint. Chronicle is next: versioned archives and transaction/replay evidence, not a rebrand or release.
+
+## II · Chronicle (in progress)
+
+Start from `9ac16bc`. Current saves keep the legacy pair untouched when invalid, but legacy writes are not crash-recoverable and reconstruct three transient fields. The first Chronicle slice must add independently validated generations and a version discriminator, preserve legacy worlds without overwriting them during migration, and cover full field snapshots in tests. Continue with seeded replay, named archives/export and stable organism identity after that storage baseline works. No release or reproducibility claim until the tests establish it.
