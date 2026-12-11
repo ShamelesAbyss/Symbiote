@@ -69,7 +69,7 @@ pub fn draw(f: &mut Frame<'_>, app: &App) {
     render_species(f, side[2], app);
     render_events(f, side[3], app);
     render_metrics(f, root[2], app);
-    render_footer(f, root[3]);
+    render_footer(f, root[3], app);
 }
 
 fn render_header(f: &mut Frame<'_>, area: Rect, app: &App) {
@@ -2060,7 +2060,13 @@ fn render_metrics(f: &mut Frame<'_>, area: Rect, app: &App) {
     );
 }
 
-fn render_footer(f: &mut Frame<'_>, area: Rect) {
+fn render_footer(f: &mut Frame<'_>, area: Rect, app: &App) {
+    let morphology = if app.morphology_enabled() {
+        let (bonds, cells) = app.morphology_stats();
+        morphology_status(Some((bonds, cells)))
+    } else {
+        morphology_status(None)
+    };
     let line = Line::from(vec![
         Span::styled(
             " CONTROLS ",
@@ -2070,7 +2076,15 @@ fn render_footer(f: &mut Frame<'_>, area: Rect) {
                 .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            " space pause | arrows pan | wheel zoom | 0 reset view | r restart | n new | +/- speed | q save+quit ",
+            morphology,
+            Style::default().fg(if app.morphology_enabled() {
+                Color::LightMagenta
+            } else {
+                Color::DarkGray
+            }),
+        ),
+        Span::styled(
+            " | q save+quit | space pause | arrows pan | wheel zoom | 0 view | r restart | n new | +/- speed ",
             Style::default().fg(Color::Gray),
         ),
     ]);
@@ -2079,6 +2093,31 @@ fn render_footer(f: &mut Frame<'_>, area: Rect) {
         Paragraph::new(line).block(Block::default().borders(Borders::ALL)),
         area,
     );
+}
+
+fn morphology_status(stats: Option<(usize, usize)>) -> String {
+    match stats {
+        None => " m morphology OFF".to_owned(),
+        Some((bonds, cells)) => format!(" m ON | {bonds} bonds / {cells} diff. cells"),
+    }
+}
+
+#[cfg(test)]
+mod morphology_footer_tests {
+    use super::morphology_status;
+
+    #[test]
+    fn footer_distinguishes_disabled_from_enabled_but_empty() {
+        assert_eq!(morphology_status(None), " m morphology OFF");
+        assert_eq!(
+            morphology_status(Some((0, 0))),
+            " m ON | 0 bonds / 0 diff. cells"
+        );
+        assert_eq!(
+            morphology_status(Some((7, 13))),
+            " m ON | 7 bonds / 13 diff. cells"
+        );
+    }
 }
 
 fn metric(title: &'static str, value: u16, color: Color) -> Gauge<'static> {
