@@ -12,14 +12,12 @@ mod render;
 mod sim;
 mod smarticles;
 mod species;
-mod tree;
 mod terminal_session;
+mod tree;
 
 use anyhow::Result;
 use app::App;
-use crossterm::{
-    event::{self, Event, KeyCode, MouseEventKind},
-};
+use crossterm::event::{self, Event, KeyCode, MouseEventKind};
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::{
     io,
@@ -33,7 +31,9 @@ fn main() -> Result<()> {
     let run = run_observatory();
     let restored = session.finish();
     match (run, restored) {
-        (Err(run), Err(restore)) => Err(run.context(format!("terminal restoration also failed: {restore}"))),
+        (Err(run), Err(restore)) => {
+            Err(run.context(format!("terminal restoration also failed: {restore}")))
+        }
         (run, restored) => run.and(restored.map_err(Into::into)),
     }
 }
