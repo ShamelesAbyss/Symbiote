@@ -44,7 +44,9 @@ fn generations(path: &Path) -> Result<Vec<(u128, PathBuf)>> {
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
+        let Some(name) = name.to_str() else {
+            continue;
+        };
         let Some(suffix) = name.strip_prefix(&prefix) else {
             continue;
         };
@@ -140,10 +142,17 @@ pub(crate) fn save(
         None => now,
     };
     let id = NEXT.fetch_add(1, Ordering::Relaxed);
-    let name = format!("{}{generation:039}-{}-{id}", prefix(path)?, std::process::id());
+    let name = format!(
+        "{}{generation:039}-{}-{id}",
+        prefix(path)?,
+        std::process::id()
+    );
     let stage = parent(path).join(format!("{name}.stage"));
     let final_path = parent(path).join(format!("{name}.save"));
-    let mut file = OpenOptions::new().write(true).create_new(true).open(&stage)?;
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&stage)?;
     let publication = (|| -> Result<()> {
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -181,8 +190,14 @@ mod tests {
     impl Temp {
         fn new() -> Self {
             let id = NEXT.fetch_add(1, Ordering::Relaxed);
-            let time = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-            let p = std::env::temp_dir().join(format!("symbiote-store-{}-{time}-{id}", std::process::id()));
+            let time = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
+            let p = std::env::temp_dir().join(format!(
+                "symbiote-store-{}-{time}-{id}",
+                std::process::id()
+            ));
             fs::create_dir(&p).unwrap();
             Self(p)
         }
