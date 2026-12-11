@@ -35,6 +35,10 @@ jobs:
           test -s baseline-memorial
           cmp baseline-memorial current-memorial
           git diff --exit-code "$base" HEAD -- assets/brand
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+      - name: Report Clippy diagnostics
+        run: cargo clippy --locked --all-targets
       - name: Test the checked-in Rust dependencies and targets
         run: cargo test --locked --all-targets
       - name: Compile the optimized terminal executable
