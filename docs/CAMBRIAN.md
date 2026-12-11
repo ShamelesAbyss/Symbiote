@@ -34,3 +34,10 @@ The follow-up separates observer controls from World/App coordination, bounds pe
 ## II · Chronicle (in progress)
 
 Start from `9ac16bc`. Current saves keep the legacy pair untouched when invalid, but legacy writes are not crash-recoverable and reconstruct three transient fields. The first Chronicle slice must add independently validated generations and a version discriminator, preserve legacy worlds without overwriting them during migration, and cover full field snapshots in tests. Continue with seeded replay, named archives/export and stable organism identity after that storage baseline works. No release or reproducibility claim until the tests establish it.
+
+### Chronicle checkpoint 1 · format, recovery, and seeded replay
+
+- New version-2 JSON archives include the original world data plus PatternField cells/configuration, both Axiom Lattice buffers/history, and all Smarticle rules. Older v1 data is read only when no new generation exists; the legacy state and marker are not overwritten. Unknown versions fail closed.
+- A complete generation is validated and synced before publication; the current and previous generations are retained. If the newest save is corrupt, the prior valid save can be opened in a save-protected session; no automatic overwrite. The filesystem must support local hard links. Directory syncing is explicitly applied on Unix; this is not a power-loss guarantee for every Windows/filesystem combination.
+- Linux tests cover 52 additional steps of save/resume equivalence for one test seed, matching initial states for equal seeds, and reconstruction of missing legacy fields. This does not certify cross-platform bitwise replay or very long simulations.
+- Named archives, export/import, stable organism IDs, and explicit life-event ancestry remain in scope for later Chronicle checkpoints. No release.

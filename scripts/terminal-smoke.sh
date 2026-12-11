@@ -17,16 +17,23 @@ launch() {
   grep -aqF $'\033[?25h' "$1"
 }
 launch clean.log
-test -s memory/ecosystem_state.json
-test "$(cat memory/ecosystem_schema.txt)" = trunk-root-v1
+shopt -s nullglob
+generations=(memory/chronicle/ecosystem.json.gen-*.save)
+test "${#generations[@]}" -eq 2
+test ! -e memory/ecosystem_state.json
+test ! -e memory/ecosystem_schema.txt
 launch resume.log
 if grep -aqF 'save protected' resume.log; then
-  echo "A generated legacy save could not be resumed" >&2
+  echo "A generated Chronicle generation could not be resumed" >&2
   exit 1
 fi
-printf '%s' '{intentionally corrupt test fixture' | tee memory/ecosystem_state.json > expected-corrupt.json
-cp memory/ecosystem_schema.txt expected-schema.txt
+generations=(memory/chronicle/ecosystem.json.gen-*.save)
+test "${#generations[@]}" -eq 2
+printf '%s' '{intentionally corrupt test fixture' | tee "${generations[1]}" > expected-corrupt.json
+cp "${generations[0]}" expected-previous.json
 launch rejected.log
-cmp expected-corrupt.json memory/ecosystem_state.json
-cmp expected-schema.txt memory/ecosystem_schema.txt
-echo "Terminal launch, clean exit modes, valid save/resume, and corrupt-save preservation passed."
+after=(memory/chronicle/ecosystem.json.gen-*.save)
+test "${after[*]}" = "${generations[*]}"
+cmp expected-corrupt.json "${generations[1]}"
+cmp expected-previous.json "${generations[0]}"
+echo "Terminal launch, clean exit, Chronicle resume, and corrupt-generation preservation passed."

@@ -23,13 +23,14 @@ use rand::{rngs::StdRng, Rng, SeedableRng};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, VecDeque},
-    fs,
     path::Path,
 };
 
 const ECOSYSTEM_PATH: &str = "memory/ecosystem_state.json";
 const ECOSYSTEM_SCHEMA_PATH: &str = "memory/ecosystem_schema.txt";
 const ECOSYSTEM_SCHEMA_VERSION: &str = "trunk-root-v1";
+// Use a distinct prefix so legacy data is never overwritten or included in generation rotation.
+const CHRONICLE_PATH: &str = "memory/chronicle/ecosystem.json";
 
 pub const TRIBE_COUNT: usize = Tribe::COUNT;
 pub const PARTICLE_COUNT: usize = 576;
@@ -123,6 +124,12 @@ struct EcosystemState {
     tick_ms: u64,
     environment: Environment,
     events: Vec<String>,
+    #[serde(default)]
+    smarticle_field: Option<SmarticleField>,
+    #[serde(default)]
+    pattern_field: Option<PatternField>,
+    #[serde(default)]
+    axiom_lattice: Option<AxiomLattice>,
 }
 
 impl EcosystemState {
@@ -243,7 +250,17 @@ impl App {
         };
 
         let seed = now_seed();
+        let memory = if save_protection.is_some() {
+            MemoryBank::new(seed)
+        } else {
+            MemoryBank::load_or_new(seed)
+        };
+        let mut app = Self::seeded(seed, memory, save_protection);
+        app.save_all();
+        app
+    }
 
+    fn seeded(seed: u64, memory: MemoryBank, save_protection: Option<String>) -> Self {
         let mut app = Self {
             particles: Vec::new(),
             rules: build_rule_matrix(seed),
@@ -254,11 +271,7 @@ impl App {
             smarticle_field: SmarticleField::from_seed(seed ^ 0x5A17_C1E5),
             pattern_field: PatternField::new(96, 48, FieldConfig::default()),
             axiom_lattice: AxiomLattice::new(seed ^ 0xA011_0C1C, 96, 48),
-            memory: if save_protection.is_some() {
-                MemoryBank::new(seed)
-            } else {
-                MemoryBank::load_or_new(seed)
-            },
+            memory,
             seed,
             age: 0,
             generation: 0,
@@ -277,7 +290,7 @@ impl App {
             save_protection,
         };
 
-        app.reset_particles();
+        app.reseed_particles();
         app.push_event("bottom-seeded trunk roots online");
         app.push_event("organic upward root growth online");
         app.push_event("regenerative substrate online");
@@ -1035,6 +1048,11 @@ impl App {
     }
 
     pub fn reset_particles(&mut self) {
+        self.reseed_particles();
+        self.save_all();
+    }
+
+    fn reseed_particles(&mut self) {
         let mut rng = StdRng::seed_from_u64(self.seed ^ self.age);
 
         self.particles.clear();
@@ -1083,7 +1101,6 @@ impl App {
         self.measure_matrix();
         self.push_event("particle field reseeded across full dish");
         self.push_event("trunk-root substrate reseeded from bottom band");
-        self.save_all();
     }
 
     fn reseed_extinction_remnant(&mut self) {
@@ -1139,14 +1156,17 @@ impl App {
         self.push_event("new trunk-root symbiote seed generated");
     }
     pub fn save_all(&mut self) {
-        if self.save_protection.is_some() {
-            return;
-        }
-        self.update_memory();
-
-        if let Err(error) = self.save_ecosystem().and_then(|()| self.memory.save()) {
+        if let Err(error) = self.save_on_exit() {
             self.push_event(&format!("Save failed: {error:#}"));
         }
+    }
+
+    pub fn save_on_exit(&mut self) -> anyhow::Result<()> {
+        if self.save_protection.is_some() {
+            return Ok(());
+        }
+        self.update_memory();
+        self.save_ecosystem()
     }
 
     fn reinforce_pattern_field_from_clusters(&mut self) {
@@ -1216,6 +1236,20 @@ impl App {
     }
 
     fn load_ecosystem() -> anyhow::Result<Option<Self>> {
+        if let Some(loaded) =
+            crate::archive_store::load(Path::new(CHRONICLE_PATH), Self::decode_chronicle)?
+        {
+            let protection = if loaded.warnings.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "Recovered {} without overwriting newer data: {}",
+                    loaded.source.display(),
+                    loaded.warnings.join("; ")
+                ))
+            };
+            return Ok(Some(Self::restore(loaded.value, protection)));
+        }
         let Some(state) = crate::persistence::load_legacy::<EcosystemState>(
             Path::new(ECOSYSTEM_PATH),
             Path::new(ECOSYSTEM_SCHEMA_PATH),
@@ -1225,16 +1259,50 @@ impl App {
             return Ok(None);
         };
         state.validate()?;
-        Ok(Some(Self {
+        Ok(Some(Self::restore(state, None)))
+    }
+
+    fn decode_chronicle(bytes: &[u8]) -> anyhow::Result<EcosystemState> {
+        let state: EcosystemState = crate::chronicle_schema::decode(bytes)?;
+        state.validate()?;
+        state
+            .smarticle_field
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing Smarticle snapshot"))?
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid Smarticle snapshot: {error}"))?;
+        state
+            .pattern_field
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing PatternField snapshot"))?
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid PatternField snapshot: {error}"))?;
+        state
+            .axiom_lattice
+            .as_ref()
+            .ok_or_else(|| anyhow::anyhow!("missing Axiom snapshot"))?
+            .validate_snapshot()
+            .map_err(|error| anyhow::anyhow!("invalid Axiom snapshot: {error}"))?;
+        Ok(state)
+    }
+
+    fn restore(state: EcosystemState, save_protection: Option<String>) -> Self {
+        let mut app = Self {
             particles: state.particles,
             rules: state.rules,
             clusters: state.clusters,
             species_bank: state.species_bank,
             ecology: state.ecology,
             substrate: state.substrate,
-            smarticle_field: SmarticleField::from_seed(state.seed ^ state.age ^ 0x5A17_C1E5),
-            pattern_field: PatternField::new(96, 48, FieldConfig::default()),
-            axiom_lattice: AxiomLattice::new(state.seed ^ state.age ^ 0xA011_0C1C, 96, 48),
+            smarticle_field: state
+                .smarticle_field
+                .unwrap_or_else(|| SmarticleField::from_seed(state.seed ^ state.age ^ 0x5A17_C1E5)),
+            pattern_field: state
+                .pattern_field
+                .unwrap_or_else(|| PatternField::new(96, 48, FieldConfig::default())),
+            axiom_lattice: state
+                .axiom_lattice
+                .unwrap_or_else(|| AxiomLattice::new(state.seed ^ state.age ^ 0xA011_0C1C, 96, 48)),
             memory: state.memory,
             seed: state.seed,
             age: state.age,
@@ -1251,15 +1319,15 @@ impl App {
             matrix_pressure: 0.0,
             environment: state.environment,
             events: recent_events(state.events),
-            save_protection: None,
-        }))
+            save_protection,
+        };
+        app.measure();
+        app.measure_matrix();
+        app
     }
 
-    fn save_ecosystem(&self) -> anyhow::Result<()> {
-        fs::create_dir_all("memory")?;
-        fs::write(ECOSYSTEM_SCHEMA_PATH, ECOSYSTEM_SCHEMA_VERSION)?;
-
-        let state = EcosystemState {
+    fn snapshot(&self) -> EcosystemState {
+        EcosystemState {
             particles: self.particles.clone(),
             rules: self.rules,
             clusters: ClusterTracker {
@@ -1276,10 +1344,17 @@ impl App {
             tick_ms: self.observer.tick_ms(),
             environment: self.environment,
             events: self.events.iter().cloned().collect(),
-        };
+            smarticle_field: Some(self.smarticle_field.clone()),
+            pattern_field: Some(self.pattern_field.clone()),
+            axiom_lattice: Some(self.axiom_lattice.clone()),
+        }
+    }
 
-        fs::write(ECOSYSTEM_PATH, serde_json::to_string_pretty(&state)?)?;
-
+    fn save_ecosystem(&self) -> anyhow::Result<()> {
+        let bytes = crate::chronicle_schema::encode(&self.snapshot())?;
+        crate::archive_store::save(Path::new(CHRONICLE_PATH), &bytes, |bytes| {
+            Self::decode_chronicle(bytes).map(|_| ())
+        })?;
         Ok(())
     }
 
@@ -1650,5 +1725,76 @@ mod foundation_tests {
             lookup.for_particle(&particle),
             Some(Archetype::Harvester)
         ));
+    }
+}
+
+#[cfg(test)]
+mod chronicle_tests {
+    use super::*;
+
+    fn deterministic_fixture(seed: u64) -> App {
+        App::seeded(
+            seed,
+            MemoryBank::new(seed),
+            Some("test does not write saves".to_string()),
+        )
+    }
+
+    #[test]
+    fn equal_seeds_initialize_equal_worlds() {
+        let a = deterministic_fixture(5701);
+        let b = deterministic_fixture(5701);
+        let other = deterministic_fixture(5702);
+        let snapshot = |app: &App| crate::chronicle_schema::encode(&app.snapshot()).unwrap();
+        assert_eq!(snapshot(&a), snapshot(&b));
+        assert_ne!(snapshot(&a), snapshot(&other));
+    }
+
+    #[test]
+    fn modern_snapshots_keep_full_fields_and_continue_for_fixed_ticks() {
+        let mut uninterrupted = deterministic_fixture(5701);
+        for _ in 0..24 {
+            uninterrupted.step();
+        }
+        let encoded = crate::chronicle_schema::encode(&uninterrupted.snapshot()).unwrap();
+        let mut resumed = App::restore(
+            App::decode_chronicle(&encoded).unwrap(),
+            Some("test does not write saves".to_string()),
+        );
+        assert_eq!(
+            encoded,
+            crate::chronicle_schema::encode(&resumed.snapshot()).unwrap()
+        );
+
+        for _ in 0..52 {
+            uninterrupted.step();
+            resumed.step();
+        }
+
+        assert_eq!(
+            crate::chronicle_schema::encode(&uninterrupted.snapshot()).unwrap(),
+            crate::chronicle_schema::encode(&resumed.snapshot()).unwrap()
+        );
+    }
+
+    #[test]
+    fn legacy_records_migrate_but_current_snapshots_must_have_every_field() {
+        let original = deterministic_fixture(9);
+        let mut legacy = serde_json::to_value(original.snapshot()).unwrap();
+        let map = legacy.as_object_mut().unwrap();
+        map.remove("smarticle_field");
+        map.remove("pattern_field");
+        map.remove("axiom_lattice");
+        let legacy_state: EcosystemState = serde_json::from_value(legacy).unwrap();
+        legacy_state.validate().unwrap();
+        let invalid_modern = crate::chronicle_schema::encode(&legacy_state).unwrap();
+        assert!(App::decode_chronicle(&invalid_modern).is_err());
+        let migrated = App::restore(legacy_state, None);
+        assert_eq!(migrated.seed, 9);
+        assert_eq!(migrated.particles.len(), original.particles.len());
+        assert!(App::decode_chronicle(
+            &crate::chronicle_schema::encode(&migrated.snapshot()).unwrap()
+        )
+        .is_ok());
     }
 }

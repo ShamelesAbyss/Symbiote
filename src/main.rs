@@ -1,5 +1,7 @@
 mod app;
+mod archive_store;
 mod automata;
+mod chronicle_schema;
 mod cluster;
 mod density;
 mod ecology;
@@ -84,7 +86,6 @@ fn run_observatory() -> Result<()> {
         }
     }
 
-    app.save_all();
-
-    Ok(())
+    app.save_on_exit()
+        .map_err(|error| error.context("final Chronicle save failed"))
 }

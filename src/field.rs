@@ -4,8 +4,9 @@
 //! It is intentionally passive until app/sim/render wire into it.
 
 use crate::pattern::{PatternKind, PatternMotion, PatternSignature};
+use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct FieldConfig {
     pub cell_size: f32,
     pub decay: f32,
@@ -24,7 +25,7 @@ impl Default for FieldConfig {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 pub struct FieldCell {
     pub intensity: f32,
     pub stability: f32,
@@ -158,6 +159,7 @@ impl FieldSample {
     }
 }
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PatternField {
     width: usize,
     height: usize,
@@ -178,6 +180,43 @@ impl PatternField {
             cells: vec![FieldCell::default(); width.saturating_mul(height)],
             tick: 0,
         }
+    }
+
+    pub fn validate_snapshot(&self) -> Result<(), &'static str> {
+        if !(8..=4096).contains(&self.width)
+            || !(6..=4096).contains(&self.height)
+            || self.cells.len() > 1_048_576
+            || self.width.checked_mul(self.height) != Some(self.cells.len())
+        {
+            return Err("invalid pattern field dimensions or cell count");
+        }
+        let config = self.config;
+        if !(0.0..=1.0).contains(&config.cell_size)
+            || config.cell_size == 0.0
+            || !(0.0..=1.0).contains(&config.decay)
+            || !(0.0..=1.0).contains(&config.diffusion)
+            || !(0.0..=16.0).contains(&config.max_intensity)
+        {
+            return Err("invalid pattern field configuration");
+        }
+        for cell in &self.cells {
+            if !(0.0..=config.max_intensity + f32::EPSILON).contains(&cell.intensity)
+                || ![
+                    cell.stability,
+                    cell.pulse,
+                    cell.drift,
+                    cell.cohesion,
+                    cell.danger,
+                ]
+                .into_iter()
+                .all(|value| (0.0..=1.0).contains(&value))
+                || !(-1.0..=1.0).contains(&cell.vx)
+                || !(-1.0..=1.0).contains(&cell.vy)
+            {
+                return Err("invalid pattern field cell value");
+            }
+        }
+        Ok(())
     }
 
     pub fn dimensions(&self) -> (usize, usize) {
@@ -425,5 +464,46 @@ mod boundary_tests {
         field.reinforce_world(0.0, 0.0, signature, f32::INFINITY, 0.0);
         assert_eq!(field.sample_world(0.0, 0.0).intensity, before);
         assert!(field.sample_world(0.0, 0.0).danger.is_finite());
+    }
+}
+
+#[cfg(test)]
+mod snapshot_tests {
+    use super::*;
+
+    #[test]
+    fn an_active_pattern_field_round_trips_and_resumes_identically() {
+        let mut original = PatternField::new(96, 48, FieldConfig::default());
+        let mut signature = PatternSignature::dormant();
+        signature.kind = PatternKind::Glider;
+        signature.stability = 0.75;
+        signature.pulse = 0.4;
+        original.reinforce_world(0.0, 0.0, signature, 0.2, -0.1);
+        for _ in 0..5 {
+            original.step();
+        }
+        assert!(original.active_cells() > 0);
+        let bytes = serde_json::to_vec(&original).unwrap();
+        let mut restored: PatternField = serde_json::from_slice(&bytes).unwrap();
+        restored.validate_snapshot().unwrap();
+        assert_eq!(serde_json::to_vec(&restored).unwrap(), bytes);
+        for _ in 0..12 {
+            original.step();
+            restored.step();
+        }
+        assert_eq!(
+            serde_json::to_vec(&original).unwrap(),
+            serde_json::to_vec(&restored).unwrap()
+        );
+    }
+
+    #[test]
+    fn pattern_snapshot_rejects_invalid_layout_and_cells() {
+        let mut field = PatternField::new(96, 48, FieldConfig::default());
+        field.cells[0].danger = f32::NAN;
+        assert!(field.validate_snapshot().is_err());
+        field.cells[0].danger = 0.0;
+        field.cells.pop();
+        assert!(field.validate_snapshot().is_err());
     }
 }
