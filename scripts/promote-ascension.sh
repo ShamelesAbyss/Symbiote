@@ -2,18 +2,23 @@
 # Certify asset bytes from this exact main revision before promoting the public release.
 set -euo pipefail
 readonly repo=ShamelesAbyss/Symbiote tag=v0.22.0
-readonly notes=docs/releases/v0.22.0.md
-[[ "${GITHUB_REPOSITORY:-}" == "$repo" && "${GITHUB_REF:-}" == refs/heads/main ]]
-[[ "${GITHUB_EVENT_NAME:-}" == push && "$(git rev-parse HEAD)" == "${GITHUB_SHA:-missing}" ]]
+readonly notes=docs/releases/v0.22.0.md retry=docs/releases/v0.22.0.retry
+fail() { printf '%s\n' "$*" >&2; exit 1; }
+[[ "${GITHUB_REPOSITORY:-}" == "$repo" && "${GITHUB_REF:-}" == refs/heads/main ]] || fail "release may only promote from the owning repository's main branch"
+[[ "${GITHUB_EVENT_NAME:-}" == push && "$(git rev-parse HEAD)" == "${GITHUB_SHA:-missing}" ]] || fail "checked-out source does not match the main push"
 
-# The release notes are an explicit, single-use promotion marker.
-if ! git diff-tree -r --no-commit-id --diff-filter=A --name-only HEAD^1 HEAD -- "$notes" | grep -Fxq "$notes"; then
+# The release note or a one-time explicit recovery marker must be newly added.
+added=$(git diff-tree -r --no-commit-id --diff-filter=A --name-only HEAD^1 HEAD -- "$notes" "$retry")
+if grep -Fxq "$retry" <<<"$added"; then
+  grep -Fxq 'retry-v0.22.0: native checksum binary marker' "$retry" || fail "invalid release recovery marker"
+elif ! grep -Fxq "$notes" <<<"$added"; then
   printf 'No new %s release marker in this main revision; skipping promotion.\n' "$tag"
   exit 0
 fi
-test -s "$notes"
-grep -Fxq 'version = "0.22.0"' Cargo.toml
-[[ "$(git ls-remote --tags "https://github.com/$repo.git" "refs/tags/$tag")" == "" ]]
+test -s "$notes" || fail "release notes missing"
+grep -Fxq 'version = "0.22.0"' Cargo.toml || fail "Cargo version does not match release"
+existing_tag=$(git ls-remote --tags "https://github.com/$repo.git" "refs/tags/$tag") || fail "could not verify existing tags"
+[[ -z "$existing_tag" ]] || fail "$tag already exists; no replacement attempted"
 if gh release view "$tag" --repo "$repo" >/dev/null 2>&1; then
   echo "$tag already exists; no replacement attempted" >&2
   exit 1
@@ -26,12 +31,13 @@ verify_input() {
   shift 3
   local manifest="$dir/BUILD-INFO-$platform.txt"
   local checksums="$dir/SHA256SUMS-$platform.txt"
-  grep -Fxq "source_commit=$GITHUB_SHA" "$manifest"
-  grep -Fxq "target=$target" "$manifest"
+  grep -Fxq "source_commit=$GITHUB_SHA" "$manifest" || fail "$platform source manifest mismatch"
+  grep -Fxq "target=$target" "$manifest" || fail "$platform target manifest mismatch"
   local candidates expected
-  candidates=$(awk '{print $2}' "$checksums" | LC_ALL=C sort)
+  # sha256sum may use a space (text) or * (binary) before the filename.
+  candidates=$(awk '{ name=$2; sub(/^\*/, "", name); sub(/\r$/, "", name); print name }' "$checksums" | LC_ALL=C sort)
   expected=$(printf '%s\n' "$@" | LC_ALL=C sort)
-  [[ "$candidates" == "$expected" ]]
+  [[ "$candidates" == "$expected" ]] || fail "$platform checksum filenames do not match the expected package set"
   (cd "$dir"; sha256sum --check --strict "SHA256SUMS-$platform.txt")
 }
 verify_input "$windows" windows-x64 x86_64-pc-windows-msvc \
